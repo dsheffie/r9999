@@ -865,6 +865,7 @@ module core_l1d_l1i(clk,
    wire [`L1D_N_COLOUR-1:0] w_probe_colour;
    wire 		 w_probe_ack;
    wire 		 w_probe_dirty;
+   wire 				  w_probe_wbif;   /* D3: probe ack data came from the L1D's in-transit writeback */
    wire [127:0] 	 w_probe_data;
 
    /* R10000 block op: the L2 has the L1I invalidate the block (l2.sv, l1i.sv) */
@@ -925,6 +926,7 @@ module core_l1d_l1i(clk,
 	       .probe_ack(w_probe_ack),
 	       .probe_dirty(w_probe_dirty),
 	       .probe_data(w_probe_data),
+	       .probe_wbif(w_probe_wbif),
 	       .l1i_blk_inv_req(w_l1i_blk_inv_req),
 	       .l1i_blk_inv_addr(w_l1i_blk_inv_addr),
 	       .l1i_blk_inv_done(w_l1i_blk_inv_done)
@@ -998,6 +1000,7 @@ module core_l1d_l1i(clk,
 	       .probe_ack(w_probe_ack),
 	       .probe_dirty(w_probe_dirty),
 	       .probe_data(w_probe_data),
+	       .probe_wbif(w_probe_wbif),
 	       .flush_pg_req(flush_pg_req),
 	       .pg_drop_dirty_cnt(ext_flush_dirty_cnt),
 	       .flush_complete(l1d_flush_complete),

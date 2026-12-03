@@ -100,6 +100,7 @@ module l1d(clk,
 	   probe_ack,
 	   probe_dirty,
 	   probe_data,
+	   probe_wbif,
 	   flush_pg_req,
 	   pg_drop_dirty_cnt,
 	   //inputs from core
@@ -195,6 +196,9 @@ module l1d(clk,
    output logic 	      probe_ack;
    output logic 	      probe_dirty;
    output logic [127:0]       probe_data;
+   /* D3: the dirty data in this ack is this L1D's own writeback (MEM_SW / MEM_WB) of the
+    * probed line, issued but not yet taken by the L2 -- it will still arrive there */
+   output logic 	      probe_wbif;
    /* injected page op (XPG_WBINV / XPG_INV): walk the page's lines at flush_cl_addr
     * (page-aligned PA, held by the core like the CACHE-op address), flush_cl_inval =
     * drop (XPG_INV).  Per line, L1D then L2 -- the core is drained at the ROB head, so
@@ -591,6 +595,7 @@ endfunction
    logic 		      r_prb_seen, n_prb_seen;
    logic 		      r_prb_ack, n_prb_ack;
    logic 		      r_prb_dirty, n_prb_dirty;
+   logic 		      r_prb_wbif, n_prb_wbif;
    logic [127:0] 	      r_prb_data, n_prb_data;
    state_t 		      r_prb_ret, n_prb_ret;
    logic [`LG_L1D_NUM_SETS-1:0] r_prb_save, n_prb_save;
@@ -621,6 +626,7 @@ endfunction
 `endif
    assign probe_ack = r_prb_ack;
    assign probe_dirty = r_prb_dirty;
+   assign probe_wbif = r_prb_wbif;
    assign probe_data = r_prb_data;
    always_ff@(posedge clk)
      begin
@@ -629,6 +635,7 @@ endfunction
 	     r_prb_seen <= 1'b0;
 	     r_prb_ack <= 1'b0;
 	     r_prb_dirty <= 1'b0;
+	     r_prb_wbif <= 1'b0;
 	     r_prb_data <= 'd0;
 	     r_prb_ret <= ACTIVE;
 	     r_prb_save <= 'd0;
@@ -639,6 +646,7 @@ endfunction
 	     r_prb_seen <= n_prb_seen;
 	     r_prb_ack <= n_prb_ack;
 	     r_prb_dirty <= n_prb_dirty;
+	     r_prb_wbif <= n_prb_wbif;
 	     r_prb_data <= n_prb_data;
 	     r_prb_ret <= n_prb_ret;
 	     r_prb_save <= n_prb_save;
@@ -2646,6 +2654,7 @@ endfunction
 	n_prb_seen = r_prb_seen & probe_req;
 	n_prb_ack = 1'b0;
 	n_prb_dirty = r_prb_dirty;
+	n_prb_wbif = r_prb_wbif;
 	n_prb_data = r_prb_data;
 	n_prb_ret = r_prb_ret;
 	n_prb_save = r_prb_save;
@@ -3525,6 +3534,7 @@ endfunction
 		 end
 	       n_prb_ack = 1'b1;
 	       n_prb_dirty = t_prb_hit && r_dirty_out;
+	       n_prb_wbif = 1'b0;
 	       n_prb_data = r_array_out;
 	       /* D3 (in-transit writeback): if this L1D is waiting on its own writeback of
 		* the probed line (MEM_SW victim / MEM_WB CACHE op -- the line was already
@@ -3532,12 +3542,17 @@ endfunction
 		* is still newer than the L2's.  The L2 serves one request to completion and
 		* takes a snoop only in IDLE, so the writeback has not been accepted yet:
 		* hand its data over in the ack.  Without it a DMA-out between this probe
-		* and the writeback's landing would read stale DRAM. */
-	       if((r_prb_ret != ACTIVE) &&
+		* and the writeback's landing would read stale DRAM.  probe_wbif tells the
+		* L2 that the request is still coming, so a snoop can absorb it (its late
+		* landing would otherwise put this data back over a DMA-in; found in
+		* axpcore's dma_snoop_test 2026-12-02).  Cacheable only: an uncached store
+		* is not a line of DRAM, whatever its low PA bits. */
+	       if((r_prb_ret != ACTIVE) && r_mem_req_cacheable &&
 		  ((r_mem_req_opcode == MEM_SW) || (r_mem_req_opcode == MEM_WB)) &&
 		  (r_mem_req_addr[`PA_WIDTH-1:`LG_L1D_CL_LEN] == probe_addr[`PA_WIDTH-1:`LG_L1D_CL_LEN]))
 		 begin
 		    n_prb_dirty = 1'b1;
+		    n_prb_wbif = 1'b1;
 		    n_prb_data = r_mem_req_store_data;
 		 end
 	       n_prb_seen = 1'b1;

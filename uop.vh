@@ -319,7 +319,8 @@ typedef enum logic [7:0]
     * mem uop each, carried to the L2 as MEM_BLK_* for the 128-byte block */
    CHBWBINV,   /* 0x17 Hit WB-Inv S */
    CHBINV,     /* 0x13 Hit Inv S */
-   CHBIDX      /* 0x03 Index WB-Inv S */
+   CHBIDX,     /* 0x03 Index WB-Inv S */
+   SYNC        /* serializing, and waits for the l1d to go quiet (MIPS IV SYNC) */
    } opcode_t;
 
 function logic is_mult(opcode_t op);

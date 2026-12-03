@@ -2479,6 +2479,7 @@ module core(clk,
 
 	
 	t_fold_uop = (t_uop.op == NOP |
+		      t_uop.op == SYNC |
 		      t_uop.op == J  |
 		      t_uop.op == IRQ |
 		      t_uop.op == FETCH_MISALIGNED |
@@ -2489,6 +2490,7 @@ module core(clk,
 		      t_uop.op == II);
 
 	t_fold_uop2 = (t_uop2.op == NOP |
+		       t_uop2.op == SYNC |
 		       t_uop2.op == J  |
 		       t_uop2.op == IRQ |
 		       t_uop2.op == FETCH_MISALIGNED |
@@ -2868,8 +2870,12 @@ module core(clk,
 	       /* CTC1 now takes an FCR dst, so the serialize path must check the
 		* non-integer free lists too -- find_lowest_set_bit hands out index
 		* 0 on an empty bank, i.e. physreg 0. */
+	       /* SYNC also waits for the l1d to finish what it has accepted (retired
+		* stores still draining) : the ROB-empty wait orders the loads,
+		* mem_quiet the stores */
 	       t_alloc = !t_rob_full && !t_uq_full
 			 && !t_dq_empty
+			 && ((t_uop.op == SYNC) ? mem_quiet : 1'b1)
 			 && t_enough_iprfs
 			 && t_enough_hlprfs
 			 && t_enough_fprfs
@@ -3182,8 +3188,12 @@ module core(clk,
 	       /* CTC1 now takes an FCR dst, so the serialize path must check the
 		* non-integer free lists too -- find_lowest_set_bit hands out index
 		* 0 on an empty bank, i.e. physreg 0. */
+	       /* SYNC also waits for the l1d to finish what it has accepted (retired
+		* stores still draining) : the ROB-empty wait orders the loads,
+		* mem_quiet the stores */
 	       t_alloc = !t_rob_full && !t_uq_full
 			 && !t_dq_empty
+			 && ((t_uop.op == SYNC) ? mem_quiet : 1'b1)
 			 && t_enough_iprfs
 			 && t_enough_hlprfs
 			 && t_enough_fprfs

@@ -473,10 +473,16 @@ module decode_mips(
 			   uop.oldest_first = 1'b1;
 			   uop.is_int = 1'b1;
 			end
-		      6'd15: /* sync - treat as nop */
+		      6'd15: /* sync : every older load and store completes before any younger
+			      * one (MIPS IV).  serializing, so it waits for the ROB to empty and
+			      * nothing younger issues before it retires (a cached load can no
+			      * longer pass an older uncached device-status load -- polled DMA),
+			      * and core also waits for the l1d to go quiet so retired stores are
+			      * done : rv64core's drain-before-serialize barrier (same as axpcore mb) */
 			begin
-			   uop.op = NOP;
+			   uop.op = SYNC;
 			   uop.is_int = 1'b1;
+			   uop.serializing_op = 1'b1;
 			end
 		      6'd16:
 			begin
