@@ -1269,6 +1269,19 @@ int main(int argc, char **argv) {
   std::deque<std::pair<uint64_t, uint64_t>> snoop_q;   /* {due cycle, line PA} */
   bool snoop_busy = false, snoop_acked = false;
   uint64_t snoop_issued = 0, snoop_done_n = 0, snoop_dropped = 0;
+  /* --dma-seq LINE:WORD:PERIOD (hex; tests/test64/ldld_dma.S): the load->load ordering
+   * test's DMA writer, after superdupersparc's.  About every PERIOD cycles the next
+   * sequence number N goes into the first word of the 16-byte line at LINE by a DMA
+   * write through the snoop port (PRE WBINV, the RTL's DRAM written, POST WBINV, as
+   * henry's dma_snoop_shim), and only then into the word at WORD, which the test reads
+   * uncached (kseg1) -- a device raising its done bit after the data.  A cached load of
+   * LINE younger than an uncached load of WORD that returns a smaller N performed first.
+   * RTL memory only: run with -c 0. */
+  std::string dma_seq_s;
+  uint64_t seq_line = 0, seq_word = 0, seq_period = 0, seq_rng = 0x2545f4914f6cdd1dull;
+  uint32_t seq_n = 0;
+  int seq_st = 0;   /* 0 idle, 1 PRE, 2 POST */
+  bool seq_acked = false;
   try {
     po::options_description desc("Options");
     desc.add_options() 
@@ -1276,6 +1289,7 @@ int main(int argc, char **argv) {
       ("checker,c", po::value<bool>(&enable_checker)->default_value(true), "use checker")
       ("snoop-delay", po::value<uint64_t>(&snoop_delay)->default_value(0), "debug: WBINV-snoop every line read from DRAM this many cycles later (0 = off)")
       ("snoop-every", po::value<uint64_t>(&snoop_every)->default_value(1), "debug: with --snoop-delay, snoop only 1 of every N lines read from DRAM (frequency knob)")
+      ("dma-seq", po::value<std::string>(&dma_seq_s), "hex LINE:WORD:PERIOD: the load->load ordering test's DMA writer (tests/test64/ldld_dma.S, -c 0)")
       ("os-mode", po::value<bool>(&os_mode)->default_value(false), "the binary runs an OS (Linux checkpoint): SYSCALL/BREAK trap to the kernel in the checker ISS, like the RTL, instead of halting it")
       ("file,f", po::value<std::string>(&mips_binary), "mips binary")
       ("heartbeat,h", po::value<uint64_t>(&heartbeat)->default_value(1<<24), "heartbeat for stats")
@@ -1310,6 +1324,12 @@ int main(int argc, char **argv) {
     po::variables_map vm;
     po::store(po::parse_command_line(argc, argv, desc), vm);
     po::notify(vm); 
+    if(!dma_seq_s.empty()) {
+      const size_t c1 = dma_seq_s.find(':'), c2 = dma_seq_s.find(':', c1 + 1);
+      seq_line = std::stoull(dma_seq_s.substr(0, c1), nullptr, 16) & ~15ull;
+      seq_word = std::stoull(dma_seq_s.substr(c1 + 1, c2 - c1 - 1), nullptr, 16) & ~3ull;
+      seq_period = std::stoull(dma_seq_s.substr(c2 + 1), nullptr, 16);
+    }
     checker_given = !vm["checker"].defaulted();
     if(!watch_va_str.empty()) {
       g_watch_va = strtoull(watch_va_str.c_str(), nullptr, 16);
@@ -1607,6 +1627,43 @@ int main(int argc, char **argv) {
         snoop_busy = true;
         snoop_acked = false;
         ++snoop_issued;
+      }
+    }
+    /* --dma-seq writer: one snoop at a time, valid until ack, then wait for done */
+    if(seq_period) {
+      bool issue = false;
+      if(seq_st == 0) {
+        seq_rng ^= seq_rng << 13;
+        seq_rng ^= seq_rng >> 7;
+        seq_rng ^= seq_rng << 17;
+        if((seq_rng % seq_period) == 0) {
+          ++seq_n;
+          seq_st = 1;
+          issue = true;
+        }
+      }
+      else if(!seq_acked) {
+        if(tb->snoop_req_ack) {
+          seq_acked = true;
+          tb->snoop_req_valid = 0;
+        }
+      }
+      else if(tb->snoop_done) {
+        seq_acked = false;
+        if(seq_st == 1) {
+          s->mem.set<uint32_t>(seq_line, __builtin_bswap32(seq_n));   /* the data, between PRE and POST */
+          seq_st = 2;
+          issue = true;
+        }
+        else {
+          s->mem.set<uint32_t>(seq_word, __builtin_bswap32(seq_n));   /* then the done bit */
+          seq_st = 0;
+        }
+      }
+      if(issue) {
+        tb->snoop_req_valid = 1;
+        tb->snoop_req_wbinv = 1;
+        tb->snoop_req_addr = seq_line;
       }
     }
     contextp->timeInc(1);  // 1 timeprecision periodd passes...
@@ -2487,6 +2544,9 @@ int main(int argc, char **argv) {
       std::cout << "[snoopinj] delay " << snoop_delay << ": issued " << snoop_issued
                 << " completed " << snoop_done_n << " dropped (queue full) " << snoop_dropped
                 << " still queued " << snoop_q.size() << "\n";
+    }
+    if(seq_period) {
+      std::cout << "[dma-seq] " << seq_n << " sequence writes\n";
     }
     std::cout << "total_cycle  = " << total_cycle << "\n";
     std::cout << "total ipc    = " << static_cast<double>(total_retire) / total_cycle << "\n";
