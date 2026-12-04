@@ -996,7 +996,8 @@ module core(clk,
 			     SERIALIZE_IN_FAULTED_DELAY_SLOT = 'd12,
 			     WAIT_FOR_SERIALIZE_IN_FAULTED_DELAY_SLOT = 'd13,
 			     CACHE_FLUSH = 'd14, // serializing CACHE op: nuke L1I/L1D/L2, then restart
-			     DEAD = 'd15
+			     DEAD = 'd15,
+			     FAULTED_DS_CACHE_FLUSH = 'd16 // a CACHE op in the faulted-delay-slot funnel: its line action
 			     } state_t;
    
    state_t r_state, n_state;
@@ -3210,6 +3211,41 @@ module core(clk,
 			n_state = ARCH_FAULT;
 			t_bump_rob_head = 1'b1;
 		     end
+		   else if(t_rob_next_head.is_cache &&
+			   !(t_rob_head.has_nullifying_delay_slot && !t_rob_head.take_br))
+		     begin
+			/* a CACHE op in the delay slot of the mispredicted branch at the
+			 * head: the slot will retire (in DRAIN, not through
+			 * WAIT_FOR_SERIALIZE_AND_RESTART), so its line action is done
+			 * here -- else it is silently lost (a stale L1I line ran:
+			 * tests/test64/cache_dslot.S).  Same arms as
+			 * WAIT_FOR_SERIALIZE_AND_RESTART, on the slot; no restart of its
+			 * own: DRAIN restarts at the branch target and refetches.  The
+			 * nullified slot of a not-taken branch-likely does nothing.
+			 * Older stores are drained first (mem_quiet, as SYNC): MIPS code
+			 * writes a patched line back with a D hit op before the I
+			 * invalidate, which already orders it, so this is belt and
+			 * braces (superdupersparc's SPARC flush needed it). */
+			if(mem_quiet)
+			  begin
+			     if((t_rob_next_head.cache_act == CA_D_LINE_WB) || (t_rob_next_head.cache_act == CA_D_LINE_INV))
+			       begin
+				  n_flush_cl_req  = 1'b1;
+				  n_flush_cl_addr = t_rob_next_head.data & 64'h1fffffff;
+				  n_flush_cl_inval = (t_rob_next_head.cache_act == CA_D_LINE_INV);
+				  n_l1i_flush_complete = 1'b1;
+				  n_l2_flush_complete  = 1'b1;
+			       end
+			     else
+			       begin
+				  n_flush_line_req_l1i = 1'b1;
+				  n_flush_line_idx_l1i = t_rob_next_head.data[`LG_L1D_CL_LEN+`LG_L1I_NUM_SETS-1:`LG_L1D_CL_LEN];
+				  n_l1d_flush_complete = 1'b1;
+				  n_l2_flush_complete  = 1'b1;
+			       end
+			     n_state = FAULTED_DS_CACHE_FLUSH;
+			  end
+		     end
 		   else
 		     begin
 			n_pending_fault = 1'b0;
@@ -3217,6 +3253,17 @@ module core(clk,
 		     end
 		end
 	   end // case: WAIT_FOR_SERIALIZE_IN_FAULTED_DELAY_SLOT
+	 FAULTED_DS_CACHE_FLUSH:
+	   begin
+	      if(n_l1i_flush_complete && n_l1d_flush_complete && n_l2_flush_complete)
+		begin
+		   n_l1i_flush_complete = 1'b0;
+		   n_l1d_flush_complete = 1'b0;
+		   n_l2_flush_complete = 1'b0;
+		   n_pending_fault = 1'b0;
+		   n_state = ACTIVE;
+		end
+	   end
 	  DEAD:
 	    begin
 	       n_state = DEAD;

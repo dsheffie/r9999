@@ -950,10 +950,10 @@ extern "C" void topdown_retire_uop(int rob_ptr, long long alloc_c, long long com
 }
 static void topdown_report() {
   using namespace topdown;
-  static const char *st_name[16] = {"FLUSH_FOR_HALT","HALT","ACTIVE","DRAIN","RAT","DELAY_SLOT",
+  static const char *st_name[17] = {"FLUSH_FOR_HALT","HALT","ACTIVE","DRAIN","RAT","DELAY_SLOT",
     "ALLOC_FOR_SERIALIZE","HALT_WAIT_FOR_RESTART","WAIT_FOR_SERIALIZE_AND_RESTART","ARCH_FAULT",
     "WRITE_EPC","EXCEPTION_DRAIN","SERIALIZE_IN_FAULTED_DELAY_SLOT",
-    "WAIT_FOR_SERIALIZE_IN_FAULTED_DELAY_SLOT","CACHE_FLUSH","DEAD"};
+    "WAIT_FOR_SERIALIZE_IN_FAULTED_DELAY_SLOT","CACHE_FLUSH","DEAD","FAULTED_DS_CACHE_FLUSH"};
   static const char *be_name[8] = {"-","ROB full","uop queue full","free list short",
     "oldest-first pending","pending fault","other","pairing rule"};
   const double slots = 2.0 * cycles;
@@ -1006,7 +1006,7 @@ static void topdown_report() {
   }
   printf("    (memory ops: 'sched' = dispatch from the memory uop queue to address generation)\n");
   printf("  (sum %.1f%%)  cycles by state:", 100 * (t_ret + t_bad + t_fe + t_be));
-  for(int i = 0; i < 16; i++) {
+  for(int i = 0; i < 17; i++) {
     if(state_cyc[i]) {
       printf(" %s=%lu", st_name[i], (unsigned long)state_cyc[i]);
     }
