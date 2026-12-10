@@ -1189,6 +1189,9 @@ endfunction
 			      /* two sequential insns (no predicted-taken cflow among them);
 			       * idx <= 2 here since the 16B line end bounds t_first_branch */
 			      t_push_insn2 = 1'b1;
+			      /* a branch can sit in either slot (never both : no branch in
+			       * a delay slot); it is predicted not taken, shift in its 0 */
+			      t_update_spec_hist = (t_pd != 4'd0) | (select_pd(t_jump_out, t_insn_idx + 2'd1) != 4'd0);
 			      n_cache_pc = r_cache_pc + 'd8;
 			      t_cache_tag = n_cache_pc[(`PA_WIDTH-1):TAG_LSB];
 			      n_pc = r_cache_pc + 'd12;
@@ -1846,6 +1849,32 @@ endfunction
 `endif
 
 `ifdef VERILATOR
+   /* sim-only check: the spec history a fetch group's predictor lookup used must
+    * equal the arch history (before its own shift) when its branch retires */
+   logic [15:0] r_bpu_hist[N_BPU_TBL-1:0];
+   longint r_hist_chk, r_hist_bad;
+   always_ff@(posedge clk)
+     begin
+	if(t_bpu_alloc)
+	  begin
+	     r_bpu_hist[r_bpu_idx] <= r_last_spec_gbl_hist[15:0];
+	  end
+	if(reset)
+	  begin
+	     r_hist_chk <= 0;
+	     r_hist_bad <= 0;
+	  end
+	else if(branch_pc_valid)
+	  begin
+	     r_hist_chk <= r_hist_chk + 1;
+	     r_hist_bad <= r_hist_bad + ((r_bpu_hist[branch_bpu_idx] != r_arch_gbl_hist[15:0]) ? 1 : 0);
+	  end
+     end // always_ff@ (posedge clk)
+   final
+     begin
+	$display("HISTCHK branches %0d hist_wrong %0d", r_hist_chk, r_hist_bad);
+     end
+
    localparam ZP = (64-`M_WIDTH);   
    always_ff@(negedge clk)
      begin
