@@ -4856,6 +4856,9 @@ module core(clk,
 	   .head_of_rob_ptr(head_of_rob_ptr),
 	   .next_head_of_rob_ptr(next_head_of_rob_ptr),
 	   .head_of_rob_ds_committable(head_of_rob_ds_committable),
+`ifdef VIVT_L1D
+	   .mem_quiet(mem_quiet),
+`endif
 	   .retire_cp0_valid(r_retire_cp0_valid),
 	   .retire_cp0_staged(r_retire_cp0_staged),
 	   .retire_cp0_rob_ptr(r_retire_cp0_rob_ptr),

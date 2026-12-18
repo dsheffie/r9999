@@ -58,6 +58,14 @@
 
 `define ENABLE_L1D_SKID 1
 
+/* VIVT L1D (vivt_key.sv, l1d.sv): virtually tagged lines bound to {JTLB index, epoch}.
+ * Stage A = shadow only: the key state is kept and checked (sim) against the dtlb, the
+ * dtlb still decides every access. */
+`define VIVT_L1D 1
+/* Stage B: the VIVT result decides port 2; the dtlb moves a cycle later (r_req2) and a
+ * VIVT miss replays.  Requires VIVT_L1D. */
+`define VIVT_L1D_FAST 1
+
 /* Pipeline performance knobs (PERF_TOPDOWN.md has the measurements).  All off by
  * default; area/timing cost not yet characterized.
  *   ENABLE_SCHED_BYPASS: when no ALU scheduler entry is ready, a ready uop-queue
