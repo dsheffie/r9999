@@ -24,7 +24,12 @@ module tlb(clk,
 	   cache_attr,
 	   out_of_range,
 	   tlb_entry_in_valid,
-	   tlb_entry_in);
+	   tlb_entry_in,
+	   odd,
+	   okv0,
+	   okv1,
+	   okd0,
+	   okd1);
    
    input logic clk;
    input logic reset;
@@ -52,6 +57,14 @@ module tlb(clk,
 
    input logic	       tlb_entry_in_valid;
    input 	       tlb_data_t tlb_entry_in;
+
+   /* VIVT L1D (vivt_key.sv): which half of the matched pair this VA selects, and per-entry
+    * "a fast hit through this entry may proceed" vectors, registered from the current
+    * entries + ASID (written & (ASID match | G) & V, and & D for stores).  One cycle behind
+    * a TLB write or ASID change -- the consumer blocks fast hits across that (vivt_key
+    * stale). */
+   output logic        odd;
+   output logic [`N_TLB_ENTRIES-1:0] okv0, okv1, okd0, okd1;
    
    /* bits 39 down to 12 */
 
@@ -226,6 +239,17 @@ module tlb(clk,
 
    always_ff@(posedge clk)
      begin
+	for(integer k = 0; k < N; k = k + 1)
+	  begin
+	     okv0[k] <= r_tlb_written[k] & w_addr_space_match[k] & r_tlb[k].v0;
+	     okv1[k] <= r_tlb_written[k] & w_addr_space_match[k] & r_tlb[k].v1;
+	     okd0[k] <= r_tlb_written[k] & w_addr_space_match[k] & r_tlb[k].v0 & r_tlb[k].d0;
+	     okd1[k] <= r_tlb_written[k] & w_addr_space_match[k] & r_tlb[k].v1 & r_tlb[k].d1;
+	  end
+     end // always_ff
+
+   always_ff@(posedge clk)
+     begin
 	hit     <= reset ? 1'b0 : (active ? (req & |w_hits) : 1'b1);
 	hit_index <= reset ? 'd0 : w_hit_idx;
 	dirty   <= reset ? 1'b0 : (active ? w_dirty : 1'b1);
@@ -234,6 +258,7 @@ module tlb(clk,
 	 * default to CCA==3 (cached) -- the l1d consumer ignores it when unmapped. */
 	cache_attr <= reset ? 3'd3 : (active ? w_cache : 3'd3);
 	pa      <= active ? w_pa4k : va[`PA_WIDTH-1:0];
+	odd     <= w_odd;
 	/* PA can't exceed MAX_PA now (pfn is exactly PA_WIDTH-12 wide) -> always 0 */
 	out_of_range <= 1'b0;
      end

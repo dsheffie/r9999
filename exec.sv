@@ -76,6 +76,9 @@ module exec(clk,
 	    dbg_exec_snap,
 	    next_head_of_rob_ptr,
 	    head_of_rob_ds_committable,
+`ifdef VIVT_L1D
+	    mem_quiet,
+`endif
 	    retire_cp0_valid,
 	    retire_cp0_staged,
 	    retire_cp0_rob_ptr,
@@ -201,6 +204,9 @@ module exec(clk,
    output logic [319:0] dbg_exec_snap;   /* STALL_SNAP: head/scheduler/LSU/PRF state for the AXI debug port */
    input logic [`LG_ROB_ENTRIES-1:0] next_head_of_rob_ptr;
    input logic			     head_of_rob_ds_committable;
+`ifdef VIVT_L1D
+   input logic			     mem_quiet;
+`endif
    /* a CP0 writer (uop.vh is_cp0_wr) retired last cycle; staged = (D)MTC0, whose data
     * is committed from r_cp0_stage_* at retire_cp0_rob_ptr */
    input logic			     retire_cp0_valid;
@@ -1482,7 +1488,15 @@ module exec(clk,
 					  * complete while the delay slot waits to be oldest -> deadlock
 					  * (IRIX boot: faulted beqz + mfc0 c0_cause delay slot). */
 					 (head_of_rob_ds_committable &&
-					  (r_alu_sched_uops[i].rob_ptr == next_head_of_rob_ptr))) );
+					  (r_alu_sched_uops[i].rob_ptr == next_head_of_rob_ptr))) )
+`ifdef VIVT_L1D
+					/* VIVT: a TLB write issues only with the L1D quiet (no miss,
+					 * wrong-path or not, spans it; Murphi r9999_vivt.m FILL_GUARD=3).
+					 * It is oldest_first, so nothing younger allocates meanwhile. */
+					& (!((r_alu_sched_uops[i].op == TLBWI) || (r_alu_sched_uops[i].op == TLBWR)) ||
+					   mem_quiet)
+`endif
+					;
 		t_alu_div_req[i] = r_alu_sched_valid[i] & is_div(r_alu_sched_uops[i].op) & t_alu_srcs_rdy[i];
 		t_alu_entry_rdy[i] = r_alu_sched_valid[i] &&
 				     (is_div(r_alu_sched_uops[i].op) ?  (w_div_ok & (r_div_turn == DIV_TURN_INT)) :  (is_mult(r_alu_sched_uops[i].op) ?  !r_wb_bitvec[`MUL_LAT+2] : !r_wb_bitvec[1]))
