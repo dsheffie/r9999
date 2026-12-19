@@ -1122,7 +1122,7 @@ endfunction
       return e;
    endfunction
 
-   logic [N_LSU-1:0] t_sb_older, t_sb_match, t_sb_youngest;
+   logic [N_LSU-1:0] t_sb_row, t_sb_older, t_sb_match, t_sb_youngest;
    logic [15:0] 	 t_ld_mask2;
    logic [`LG_MEM_SCHED_ENTRIES-1:0] t_sb_y;
    logic 				   t_sb_fwd, t_sb_blk;
@@ -1134,10 +1134,15 @@ endfunction
    always_comb
      begin
 	t_ld_mask2 = make_mask(r_req2);
+	t_sb_row = lsu_sb.matrix[r_req2.lsu_idx*N_LSU +: N_LSU];
 	t_sb_y = 'd0;
 	for(integer j = 0; j < N_LSU; j = j + 1)
 	  begin
-	     t_sb_older[j] = r_req2.lsu_older_st[j] & lsu_sb.live[j] & (lsu_sb.epoch[j] == r_req2.lsu_older_ep[j]);
+	     /* still the same older store: its bit in the load's LSU age-matrix row drops when
+	      * the slot is freed and a reuse never sets it again.  (A 1-bit slot epoch aliased
+	      * when a GPR<->FPR move and then a store reused the slot while the load waited
+	      * to compare: the load blocked on a store younger than itself.) */
+	     t_sb_older[j] = r_req2.lsu_older_st[j] & lsu_sb.live[j] & t_sb_row[j];
 	     t_sb_match[j] = t_sb_older[j] &
 			     (r_sb_pa[j][`PA_WIDTH-1:`LG_L1D_CL_LEN] == w_mapped_addr[`PA_WIDTH-1:`LG_L1D_CL_LEN]) &
 			     (|(r_sb_mask[j] & t_ld_mask2));

@@ -3649,7 +3649,7 @@ module exec(clk,
 	     /* LSU-owned: the stores to wait on, minus any drained (or slot reused)
 	      * since the l1d compared */
 	     n_mem_sched_blk_st[mem_rsp_lsu_idx] = mem_blk_st & t_mem_st_live & ~t_mem_free_entry &
-						   ~(r_mem_sched_ep ^ r_mem_sched_ep_snap[mem_rsp_lsu_idx]);
+						   r_mem_sched_matrix[mem_rsp_lsu_idx];
 	  end
 	if(mem_wake_valid)
 	  begin
