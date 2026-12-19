@@ -2550,9 +2550,9 @@ module exec(clk,
    wire        w_fpu_denorm;
    wire [`LG_ROB_ENTRIES-1:0]     w_fpu_rob_ptr;
 
-   /* single-cycle FP convert (fpu_f2i / fpu_i2f) -- shares the bank0 write port +
+   /* two-stage FP convert (fpu_f2i / fpu_i2f, STAGE=1) -- shares the bank0 write port +
     * complete_bundle_2 with the multi-cycle fpu, arbitrated by r_fp_wb_bitvec.
-    * Latency from pop: convert = 2 (read stage + 1), fpu = FPU_LAT+1; reserve each
+    * Latency from pop: convert = 3 (read stage + 2), fpu = FPU_LAT+1; reserve each
     * op's writeback slot at pop, gate the head on the matching slot. */
 `ifdef ENABLE_MIPS4
    /* madd/msub/nmadd/nmsub: a mul pass then an add pass in fpu0 -> 2*FPU_LAT+1 from pop.
@@ -2572,6 +2572,15 @@ module exec(clk,
    logic [`LG_ROB_ENTRIES-1:0] r_cvt_rob;
    logic [4:0]  r_cvt_fflags;
    logic        r_cvt_denorm;   /* CVT.S.D narrow underflow / denorm operand -> E-trap */
+   /* convert stage 1: f2i/i2f are mid-pipe inside their modules; every other
+    * single-cycle op (f2f, sign ops, FP cmov) is computed here and carried */
+   logic        r_cvt1_valid;
+   logic [1:0]  r_cvt1_sel;     /* 1 = f2i, 2 = i2f, 0 = the carried result */
+   logic [`LG_PRF_ENTRIES-1:0] r_cvt1_dst;
+   logic [`LG_ROB_ENTRIES-1:0] r_cvt1_rob;
+   logic [63:0] r_cvt1_result;
+   logic [4:0]  r_cvt1_fflags;
+   logic        r_cvt1_denorm;
    /* head-op (fp_uq) and issue-op (r_fp_iss_uop) convert classification */
    wire w_head_is_cvt = (fp_uq.op == TRUNC_W_S) || (fp_uq.op == TRUNC_W_D) ||
 			(fp_uq.op == CVT_S_W)   || (fp_uq.op == CVT_D_W)   ||
@@ -2587,7 +2596,7 @@ module exec(clk,
 			(r_fp_iss_uop.op == CVT_S_L)   || (r_fp_iss_uop.op == CVT_D_L);
    wire w_iss_is_cvt  = w_iss_is_f2i | w_iss_is_i2f | w_iss_is_f2f;
    /* abs/neg/mov: single-cycle bit-twiddle, ride the same single-cycle path as
-    * converts (bank0 writeback, complete at pop+2 via r_fp_wb_bitvec). */
+    * converts (bank0 writeback, complete at pop+3 via r_fp_wb_bitvec). */
    wire w_head_is_signop = (fp_uq.op == SP_ABS) || (fp_uq.op == DP_ABS) ||
 			   (fp_uq.op == SP_NEG) || (fp_uq.op == DP_NEG) ||
 			   (fp_uq.op == SP_MOV) || (fp_uq.op == DP_MOV);
@@ -2601,8 +2610,8 @@ module exec(clk,
    wire w_head_is_fcmov = 1'b0;
    wire w_iss_is_fcmov  = 1'b0;
 `endif
-   /* convert, signop and the FP conditional moves are single-cycle (bitvec dist 2,
-    * fpu bypassed) */
+   /* convert, signop and the FP conditional moves take the two-stage convert path
+    * (bitvec dist 3, fpu bypassed) */
    wire w_head_is_sc = w_head_is_cvt | w_head_is_signop | w_head_is_fcmov;
 `ifdef ENABLE_MIPS4
    /* recip/rsqrt run on the divider too (uni_divider: 1.0 / fs, and its two-pass rsqrt) */
@@ -2625,9 +2634,9 @@ module exec(clk,
 		       (r_fp_iss_uop.op == SP_SQRT) || (r_fp_iss_uop.op == DP_SQRT);
    wire w_head_is_madd = 1'b0;
 `endif
-   /* writeback distance from pop: convert 2, fpu FPU_LAT+1, madd 2*FPU_LAT+1 */
+   /* writeback distance from pop: convert 3, fpu FPU_LAT+1, madd 2*FPU_LAT+1 */
    localparam LG_FP_WB = $clog2(FP_WB_BITS);
-   wire [LG_FP_WB-1:0] w_head_wb_dist = w_head_is_sc ? LG_FP_WB'(2) :
+   wire [LG_FP_WB-1:0] w_head_wb_dist = w_head_is_sc ? LG_FP_WB'(3) :
 				       w_head_is_madd ? LG_FP_WB'(2*`FPU_LAT+1) : LG_FP_WB'(`FPU_LAT+1);
    wire w_iss_is_sc  = w_iss_is_cvt  | w_iss_is_signop | w_iss_is_fcmov;
    /* abs.* clears the sign, neg.* flips it, mov.* copies; single zero-extends low 32 */
@@ -2780,7 +2789,7 @@ module exec(clk,
      end // always_ff
 
    /* FP writeback reservation: shift down each cycle; on pop, reserve dist-1 (next-cycle
-    * frame). gate above reads [dist]. arith/compare fpu dist=FPU_LAT+1, convert dist=2. */
+    * frame). gate above reads [dist]. arith/compare fpu dist=FPU_LAT+1, convert dist=3. */
    always_comb
      begin
 	integer i;
@@ -2894,8 +2903,9 @@ module exec(clk,
 	.fcr_ptr_out(w_fpu_fcr_ptr)
 	);
 
-   /* single-cycle FP convert: combinational on the issue-stage operand (w_fp_srcA),
-    * result registered one cycle -> writes bank0 / completes at pop+2.  TRUNC.W = RZ;
+   /* two-stage FP convert: starts on the issue-stage operand (w_fp_srcA); f2i/i2f
+    * register mid-path (after the align / normalize shift), the result is registered
+    * after that -> writes bank0 / completes at pop+3.  TRUNC.W = RZ;
     * CVT.S.W/CVT.D.W use FCSR.RM.  fmt: source-double for f2i, dest-double for i2f. */
    /* TRUNC.W -> RZ; ROUND/CEIL/FLOOR.W -> fixed rm in imm[1:0]; CVT.W -> FCSR.RM
     * (imm[2]).  fmt = source-double (TRUNC_W_D / CVT_W_D). */
@@ -2905,12 +2915,14 @@ module exec(clk,
    wire [1:0] w_f2i_rm = ((r_fp_iss_uop.op == TRUNC_W_S) || (r_fp_iss_uop.op == TRUNC_W_D)) ? 2'b01
 			 : r_fp_iss_uop.imm[2] ? r_fcsr[1:0]
 			 : r_fp_iss_uop.imm[1:0];
-   fpu_f2i f2i0(.in(w_fp_srcA),
+   fpu_f2i #(.STAGE(1)) f2i0(.clk(clk),
+		.in(w_fp_srcA),
 		.fmt(w_f2i_src_d),
 		.dst_long(w_f2i_dst_l),
 		.rm(w_f2i_rm),
 		.out(w_f2i_out), .fflags(w_f2i_fflags));
-   fpu_i2f i2f0(.in(w_fp_srcA),
+   fpu_i2f #(.STAGE(1)) i2f0(.clk(clk),
+		.in(w_fp_srcA),
 		.src_long((r_fp_iss_uop.op == CVT_S_L) || (r_fp_iss_uop.op == CVT_D_L)),
 		.fmt((r_fp_iss_uop.op == CVT_D_W) || (r_fp_iss_uop.op == CVT_D_L)),
 		.rm(r_fcsr[1:0]),
@@ -2923,26 +2935,38 @@ module exec(clk,
 		.out(w_f2f_out), .denorm(w_f2f_denorm), .fflags(w_f2f_fflags));
    always_ff@(posedge clk)
      begin
-	/* NOT flushed on t_flash_clear: the single-cycle convert in flight must complete
+	/* NOT flushed on t_flash_clear: a convert in flight (either stage) must complete
 	 * so its r_rob_inflight clears (see r_fp_wb_bitvec note). */
 	if(reset)
-	  r_cvt_valid <= 1'b0;
+	  begin
+	     r_cvt1_valid <= 1'b0;
+	     r_cvt_valid <= 1'b0;
+	  end
 	else
-	  r_cvt_valid <= r_fp_iss_valid & w_iss_is_sc;
-     end
+	  begin
+	     r_cvt1_valid <= r_fp_iss_valid & w_iss_is_sc;
+	     r_cvt_valid <= r_cvt1_valid;
+	  end
+     end // always_ff
    always_ff@(posedge clk)
      begin
-	r_cvt_result <= w_iss_is_fcmov  ? w_fcmov_out :
-			w_iss_is_signop ? w_signop_out :
-			w_iss_is_f2f    ? w_f2f_out :
-			w_iss_is_f2i    ? w_f2i_out : w_i2f_out;
-	r_cvt_fflags <= (w_iss_is_signop | w_iss_is_fcmov) ? 5'd0 :
-			w_iss_is_f2f    ? w_f2f_fflags :
-			w_iss_is_f2i    ? w_f2i_fflags : w_i2f_fflags;
-	r_cvt_denorm <= w_iss_is_f2f ? w_f2f_denorm : 1'b0;
-	r_cvt_dst    <= r_fp_iss_uop.dst;
-	r_cvt_rob    <= r_fp_iss_uop.rob_ptr;
-     end
+	/* stage 1 */
+	r_cvt1_sel    <= w_iss_is_f2i ? 2'd1 : w_iss_is_i2f ? 2'd2 : 2'd0;
+	r_cvt1_result <= w_iss_is_fcmov  ? w_fcmov_out :
+			 w_iss_is_signop ? w_signop_out : w_f2f_out;
+	r_cvt1_fflags <= w_iss_is_f2f ? w_f2f_fflags : 5'd0;
+	r_cvt1_denorm <= w_iss_is_f2f ? w_f2f_denorm : 1'b0;
+	r_cvt1_dst    <= r_fp_iss_uop.dst;
+	r_cvt1_rob    <= r_fp_iss_uop.rob_ptr;
+	/* stage 2: f2i/i2f outputs belong to the op that left stage 1 */
+	r_cvt_result <= (r_cvt1_sel == 2'd1) ? w_f2i_out :
+			(r_cvt1_sel == 2'd2) ? w_i2f_out : r_cvt1_result;
+	r_cvt_fflags <= (r_cvt1_sel == 2'd1) ? w_f2i_fflags :
+			(r_cvt1_sel == 2'd2) ? w_i2f_fflags : r_cvt1_fflags;
+	r_cvt_denorm <= (r_cvt1_sel == 2'd0) ? r_cvt1_denorm : 1'b0;
+	r_cvt_dst    <= r_cvt1_dst;
+	r_cvt_rob    <= r_cvt1_rob;
+     end // always_ff
 
    /* FP exception: the single FP completion this cycle (fpu OR convert -- bitvec
     * mutually-exclusive) carries {denorm, fflags}.  An op FAULTS (R4000 FPE,

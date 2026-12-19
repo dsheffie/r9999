@@ -6,7 +6,11 @@
 // Out-of-range / NaN / inf -> Invalid (V), value don't-care (R4000 punt);
 // non-integer source -> Inexact (I).
 
-module fpu_f2i(in, fmt, dst_long, rm, out, fflags);
+module fpu_f2i(clk, in, fmt, dst_long, rm, out, fflags);
+   /* STAGE=1: a register after the align shift; out/fflags follow the inputs by one
+    * cycle.  STAGE=0 (the formal proofs' default): combinational, clk unused. */
+   parameter STAGE = 0;
+   input  logic        clk;
    input  logic [63:0] in;
    input  logic        fmt;
    input  logic        dst_long;
@@ -41,30 +45,48 @@ module fpu_f2i(in, fmt, dst_long, rm, out, fflags);
    wire [6:0] 	 sh = tiny ? 7'd0 : huge ? 7'd64 : E1[6:0];
    wire [SW-1:0] fixed = {64'd0, m53} << sh;
 
-   wire [63:0] 	 w_intmag = tiny ? 64'd0 : fixed[SW-1:53];
-   wire 	 w_guard  = tiny ? 1'b0 : fixed[52];
-   wire 	 w_sticky = tiny ? ~is_zero : (|fixed[51:0]);
+   wire [63:0] 	 w_intmag1 = tiny ? 64'd0 : fixed[SW-1:53];
+   wire 	 w_guard1  = tiny ? 1'b0 : fixed[52];
+   wire 	 w_sticky1 = tiny ? ~is_zero : (|fixed[51:0]);
+   wire 	 w_spec1   = is_nan | is_inf | huge;
+
+   // ---- pipeline cut: everything below sees the aligned magnitude ----
+   localparam CW = 64 + 1 + 1 + 1 + 1 + 1 + 2;
+   wire [CW-1:0] w_c1 = {w_intmag1, w_guard1, w_sticky1, w_spec1, sign, dst_long, rm};
+   logic [CW-1:0] r_c1;
+   always_ff@(posedge clk)
+     begin
+	r_c1 <= w_c1;
+     end
+   wire [CW-1:0] w_c2 = (STAGE != 0) ? r_c1 : w_c1;
+   wire [63:0] 	 w_intmag = w_c2[CW-1:CW-64];
+   wire 	 w_guard  = w_c2[6];
+   wire 	 w_sticky = w_c2[5];
+   wire 	 w_spec   = w_c2[4];
+   wire 	 sign2    = w_c2[3];
+   wire 	 dst_long2 = w_c2[2];
+   wire [1:0] 	 rm2      = w_c2[1:0];
    wire 	 w_lsb    = w_intmag[0];
 
    // ---- rounding ----
    wire 	 w_inexact = w_guard | w_sticky;
    wire 	 w_round_up =
-		 (rm == 2'd0) ? (w_guard & (w_sticky | w_lsb)) :
-		 (rm == 2'd1) ? 1'b0 :
-		 (rm == 2'd2) ? (~sign & w_inexact) :
-		                ( sign & w_inexact);
+		 (rm2 == 2'd0) ? (w_guard & (w_sticky | w_lsb)) :
+		 (rm2 == 2'd1) ? 1'b0 :
+		 (rm2 == 2'd2) ? (~sign2 & w_inexact) :
+		                 ( sign2 & w_inexact);
    wire [64:0] 	 mag_rnd = {1'b0, w_intmag} + {64'd0, w_round_up};
 
    // ---- overflow (after rounding) ----
-   wire [63:0] 	 lim_pos = dst_long ? 64'h7fffffffffffffff : 64'h000000007fffffff;
-   wire [63:0] 	 lim_neg = dst_long ? 64'h8000000000000000 : 64'h0000000080000000;
-   wire 	 w_overflow = is_nan | is_inf | huge |
-		 (sign ? (mag_rnd > {1'b0, lim_neg}) : (mag_rnd > {1'b0, lim_pos}));
+   wire [63:0] 	 lim_pos = dst_long2 ? 64'h7fffffffffffffff : 64'h000000007fffffff;
+   wire [63:0] 	 lim_neg = dst_long2 ? 64'h8000000000000000 : 64'h0000000080000000;
+   wire 	 w_overflow = w_spec |
+		 (sign2 ? (mag_rnd > {1'b0, lim_neg}) : (mag_rnd > {1'b0, lim_pos}));
 
    // ---- pack ----
    wire [63:0] 	 mag = mag_rnd[63:0];
-   wire [63:0] 	 signed_res = sign ? (~mag + 64'd1) : mag;
-   wire [63:0] 	 val = dst_long ? signed_res : {32'd0, signed_res[31:0]};
+   wire [63:0] 	 signed_res = sign2 ? (~mag + 64'd1) : mag;
+   wire [63:0] 	 val = dst_long2 ? signed_res : {32'd0, signed_res[31:0]};
 
    assign out    = w_overflow ? 64'd0 : val;   // value don't-care on overflow
    assign fflags = {w_overflow, 1'b0, 1'b0, 1'b0, ~w_overflow & w_inexact};
