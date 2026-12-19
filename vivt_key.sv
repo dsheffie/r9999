@@ -23,9 +23,12 @@ module vivt_key(clk,
 		rd_ep,
 		cap_ti,
 		cap_ep,
+		rd2_ti,
+		rd2_ep,
 		wrap,
 		stale);
    parameter EP_BITS = 10;
+   parameter BUG_NOBUMP = 0;   /* sim control for one instance: the checker must fire */
    input logic clk;
    input logic reset;
    input logic [7:0] asid;
@@ -35,6 +38,10 @@ module vivt_key(clk,
    output logic [EP_BITS-1:0] rd_ep;
    input logic [5:0] cap_ti;
    output logic [EP_BITS-1:0] cap_ep;
+   /* a third read port: the l1i checks two ways' keys and captures a rebind's epoch in
+    * one cycle (the l1d ties it off) */
+   input logic [5:0] rd2_ti;
+   output logic [EP_BITS-1:0] rd2_ep;
    output logic wrap;
    output logic stale;
 
@@ -82,6 +89,10 @@ module vivt_key(clk,
 `ifdef VIVT_BUG_NOBUMP
 	t_bump = 1'b0;   /* sim control: the checker must fire */
 `endif
+	if(BUG_NOBUMP != 0)
+	  begin
+	     t_bump = 1'b0;
+	  end
 	t_next_ep = r_epoch[tlb_entry_in.entry] + 'd1;
      end // always_comb
 
@@ -118,6 +129,7 @@ module vivt_key(clk,
 
    assign rd_ep = r_epoch[rd_ti];
    assign cap_ep = r_epoch[cap_ti];
+   assign rd2_ep = r_epoch[rd2_ti];
    assign wrap = r_wrap;
    assign stale = (|r_stale_sr) || tlb_entry_in_valid || (asid != r_asid);
 

@@ -2778,6 +2778,8 @@ endfunction
       .rd_ep(w_vv_ep_cur),
       .cap_ti(w_tlb_index),
       .cap_ep(w_vv_ep_cap),
+      .rd2_ti(6'd0),
+      .rd2_ep(),
       .wrap(w_vv_wrap),
       .stale(w_vv_stale)
       );
