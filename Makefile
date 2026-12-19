@@ -50,6 +50,12 @@ endif
 # C++ object that uses state_t must rebuild when machine.vh does
 $(filter-out verilated.o verilated_vcd_c.o,$(OBJ)): machine.vh
 
+# TRACE=1: a --trace model, for top.cc's --vcd FILE --vcdstart CYCLE --vcdlen N
+ifeq ($(TRACE),1)
+CXXFLAGS += -DVM_TRACE=1
+VFLAGS_EXTRA += --trace
+endif
+
 # STORE_CHECK=1: the co-sim store check (l1d.sv wr_log vs the ISS's store stream, top.cc)
 ifeq ($(STORE_CHECK),1)
 CXXFLAGS += -DSTORE_CHECK

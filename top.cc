@@ -1,4 +1,7 @@
 #include "top.hh"
+#if VM_TRACE
+#include "verilated_vcd_c.h"
+#endif
 #include <deque>
 #include "sgi_indy.hh"
 #include "sgi_scsi.hh"
@@ -1239,6 +1242,8 @@ int main(int argc, char **argv) {
   bool checker_given = false;
   std::string watch_va_str;   /* --checker on the command line (PROM runs default it off) */
   bool os_mode = false;
+  std::string vcd;
+  uint64_t vcd_start = 0, vcd_len = 20000;
   bool magic_halt = true;
   /* Physical address of the simulator halt register (kseg1 0xBFD00000). */
   static const uint32_t MAGIC_HALT_PHYS = 0x1FD00000u;
@@ -1312,6 +1317,9 @@ int main(int argc, char **argv) {
       ("ip22", po::value<bool>(&sgi_ip22)->default_value(false), "boot the SGI IP22 (Indy) PROM, ip24prom.070-9101-005.bin")
       ("ip28", po::value<bool>(&sgi_ip28)->default_value(false), "boot the SGI IP28 (Indigo2 R10000) PROM, ip28prom.070-1477-002.bin")
       ("watch-va", po::value<std::string>(&watch_va_str), "co-sim: log every store / DMA / fill / writeback of this VA's line (hex)")
+      ("vcd", po::value<std::string>(&vcd), "debug: dump a VCD window to this file (needs a --trace model: make TRACE=1)")
+      ("vcdstart", po::value<uint64_t>(&vcd_start)->default_value(0), "debug: the VCD window's first cycle")
+      ("vcdlen", po::value<uint64_t>(&vcd_len)->default_value(20000), "debug: the VCD window's length in cycles")
       ("disk", po::value<std::string>(&disk_image), "SCSI disk image (raw or qcow2) for the SGI board, target 1; writes stay in memory")
       ("checkpoint", po::value<std::string>(&ckpt_name), "resume an indysim full-system (v2) IP22 checkpoint: CPU, memory, devices and the disk's written blocks (--disk = the base image); checker on by default")
       ("arcs", po::value<std::string>(&arcs_image),
@@ -1378,7 +1386,11 @@ int main(int argc, char **argv) {
 
   const std::unique_ptr<VerilatedContext> contextp{new VerilatedContext};
   contextp->commandArgs(argc, argv);  
-  //contextp->traceEverOn(true);
+#if VM_TRACE
+  if(!vcd.empty()) {
+    contextp->traceEverOn(true);
+  }
+#endif
   
   sparse_mem *sm0 = new sparse_mem();
   sparse_mem *sm1 = new sparse_mem();
@@ -1566,6 +1578,19 @@ int main(int argc, char **argv) {
 #ifdef STORE_CHECK
   g_store_check = enable_checker;
 #endif
+#if VM_TRACE
+  VerilatedVcdC *tfp = nullptr;
+  if(!vcd.empty()) {
+    tfp = new VerilatedVcdC;
+    tb->trace(tfp, 99);
+    tfp->open(vcd.c_str());
+  }
+#else
+  if(!vcd.empty()) {
+    fprintf(stderr, "--vcd: this model was built without --trace (make TRACE=1)\n");
+    return -1;
+  }
+#endif
   while(!Verilated::gotFinish() && (globals::cycle < max_cycle) && (insns_retired < max_icnt)) {
     /* the device models (MC RPSS, ...) clock off s->icnt, but a PROM boot runs with no
      * checker to step s: their clock is the RTL's retire count instead */
@@ -1695,6 +1720,12 @@ int main(int argc, char **argv) {
       }
     }
     tb->eval();
+#if VM_TRACE
+    const bool vcd_on = (tfp != nullptr) && (globals::cycle >= vcd_start) && (globals::cycle < (vcd_start + vcd_len));
+    if(vcd_on) {
+      tfp->dump(2*globals::cycle);
+    }
+#endif
 
     { static uint32_t psr = 0xffffffffu;
       if(tb->status_reg != psr) {
@@ -2271,6 +2302,11 @@ int main(int argc, char **argv) {
     
     tb->clk = 0;
     tb->eval();
+#if VM_TRACE
+    if(vcd_on) {
+      tfp->dump(2*globals::cycle + 1);
+    }
+#endif
     if(got_mem_req) {
       got_mem_req = false;
     }
@@ -2330,6 +2366,12 @@ int main(int argc, char **argv) {
     }
   }
 
+#if VM_TRACE
+  if(tfp != nullptr) {
+    tfp->close();
+    delete tfp;
+  }
+#endif
   tb->final();
   t0 = timestamp() - t0;
 
