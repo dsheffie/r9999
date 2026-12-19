@@ -559,7 +559,9 @@ endfunction
    logic       r_park;        /* r_req2 is held for a re-inject (r_got_req2 is low) */
    logic       r_vv_replay;   /* this port-2 pass is the replay: the CAM outputs are its */
    logic       t_reinj2;      /* port 2 re-reads the set for the held r_req2 */
-   wire        w_p2_hold = w_p2_stall | r_park;
+   /* always park: a stalled pass re-injects no earlier than the next cycle, so the
+    * hold mux and the accept below see only the r_park flop */
+   wire        w_p2_hold = r_park;
 `endif
 
       
@@ -1146,6 +1148,8 @@ endfunction
    endfunction
 
    logic [N_LSU-1:0] t_sb_older, t_sb_match, t_sb_youngest;
+   logic [N_LSU-1:0] t_sb_omatch, t_sb_tageq;
+   logic 			   t_sb_yfull;
    logic [15:0] 	 t_ld_mask2;
    logic [`LG_MEM_SCHED_ENTRIES-1:0] t_sb_y;
    logic 				   t_sb_fwd, t_sb_blk;
@@ -1161,15 +1165,23 @@ endfunction
 	for(integer j = 0; j < N_LSU; j = j + 1)
 	  begin
 	     t_sb_older[j] = r_req2.lsu_older_st[j] & lsu_sb.live[j] & (lsu_sb.epoch[j] == r_req2.lsu_older_ep[j]);
-	     t_sb_match[j] = t_sb_older[j] &
-			     (r_sb_pa[j][`PA_WIDTH-1:`LG_L1D_CL_LEN] == w_mapped_addr[`PA_WIDTH-1:`LG_L1D_CL_LEN]) &
-			     (|(r_sb_mask[j] & t_ld_mask2));
+	     /* split the line compare: the in-page part comes from r_req2 (a flop, and the
+	      * same in the VA and the PA), the tag part from w_mapped_addr (under VIVT the
+	      * L1D tag BRAM output).  Only the cheap tag compare sits after the BRAM. */
+	     t_sb_omatch[j] = t_sb_older[j] &
+			      (r_sb_pa[j][TAG_LSB-1:`LG_L1D_CL_LEN] == r_req2.addr[TAG_LSB-1:`LG_L1D_CL_LEN]) &
+			      (|(r_sb_mask[j] & t_ld_mask2));
+	     t_sb_tageq[j] = (r_sb_pa[j][`PA_WIDTH-1:TAG_LSB] == w_mapped_addr[`PA_WIDTH-1:TAG_LSB]);
+	     t_sb_match[j] = t_sb_omatch[j] & t_sb_tageq[j];
 	  end
-	/* the youngest overlapping older store: no other match is younger than it */
+	/* the youngest page-offset-overlapping older store, picked without the tag (so the
+	 * select and the store-buffer reads below start from flops).  It forwards only if
+	 * its tag matches too; a full match behind a younger offset-only match (page-offset
+	 * aliasing) cannot forward and blocks, as any unforwardable match does. */
 	for(integer j = 0; j < N_LSU; j = j + 1)
 	  begin
-	     t_sb_youngest[j] = t_sb_match[j] &
-				((t_sb_match & ~lsu_sb.matrix[j*N_LSU +: N_LSU] & ~(1 << j)) == 'd0);
+	     t_sb_youngest[j] = t_sb_omatch[j] &
+				((t_sb_omatch & ~lsu_sb.matrix[j*N_LSU +: N_LSU] & ~(1 << j)) == 'd0);
 	     if(t_sb_youngest[j])
 	       begin
 		  t_sb_y = j[`LG_MEM_SCHED_ENTRIES-1:0];
@@ -1181,23 +1193,29 @@ endfunction
 		      (r_sb_op[t_sb_y] == MEM_SW) | (r_sb_op[t_sb_y] == MEM_SD);
 	t_sb_line = sb_line(r_sb_op[t_sb_y], r_sb_pa[t_sb_y][3:0], r_sb_data[t_sb_y]);
 	t_sb_bytes = expand_mask(r_sb_mask[t_sb_y]);
+	t_sb_yfull = |(t_sb_youngest & t_sb_tageq);
 	/* forward when the youngest overlapping older store covers every load byte */
-	t_sb_fwd = (|t_sb_match) & lsu_sb.data_ok[t_sb_y] & r_sb_cached[t_sb_y] & t_remapped_req2.cached &
+	t_sb_fwd = t_sb_yfull & lsu_sb.data_ok[t_sb_y] & r_sb_cached[t_sb_y] & t_remapped_req2.cached &
 		   w_sb_fwd_op &
 		   ((t_ld_mask2 & ~r_sb_mask[t_sb_y]) == 16'd0);
+`ifdef NO_SB_FWD
+	t_sb_fwd = 1'b0;   /* experiment: an overlapping older store blocks the load until it drains */
+`endif
 	/* an uncached load waits for EVERY older store (device ordering); a cached
 	 * one only for overlapping stores it cannot forward from */
 	t_sb_blk = r_req2.lsu_hold & !r_req2.is_store &
 		   (t_remapped_req2.cached ? ((|t_sb_match) & !t_sb_fwd) : (|t_sb_older));
 	t_sb_code = BLK_SB_CONFLICT;
 	t_sb_blk_st = t_remapped_req2.cached ? t_sb_match : t_sb_older;
-	if(t_remapped_req2.cached && !lsu_sb.data_ok[t_sb_y] && r_sb_cached[t_sb_y] && w_sb_fwd_op &&
+`ifndef NO_SB_FWD
+	if(t_remapped_req2.cached && t_sb_yfull && !lsu_sb.data_ok[t_sb_y] && r_sb_cached[t_sb_y] && w_sb_fwd_op &&
 	   ((t_ld_mask2 & ~r_sb_mask[t_sb_y]) == 16'd0))
 	  begin
 	     /* only the data is missing: wait for it, not for the drain */
 	     t_sb_code = BLK_SB_DATA;
 	     t_sb_blk_st = t_sb_youngest;
 	  end
+`endif
      end // always_comb
 
    /* commit: the MQ entry is rebuilt from the store buffer (already physical,
@@ -2838,8 +2856,9 @@ endfunction
 `ifdef VIVT_L1D_FAST
    /* ---------------- stage B: the VIVT result decides port 2 ----------------
     * A mapped port-2 pass goes ahead on a VIVT fast hit; otherwise it says nothing this
-    * cycle (w_p2_stall) and re-injects -- re-reading its set while the dtlb translates
-    * r_req2 -- and the replay pass runs today's logic on the CAM outputs (and rebinds).
+    * cycle (w_p2_stall), always parks, and re-injects from the park -- re-reading its set
+    * while the dtlb translates r_req2 -- and the replay pass runs today's logic on the CAM
+    * outputs (and rebinds).
     * An unmapped access needs no CAM.  A held request that cannot re-inject at once
     * (port 1 owns the cycle, the L1D left ACTIVE, ...) parks; it goes ahead of any new
     * request.  Faults, TLBP, CACHE ops, commits and uncached accesses all replay. */
@@ -2869,7 +2888,7 @@ endfunction
 	  end
 	else
 	  begin
-	     r_park <= w_p2_hold && !t_reinj2;
+	     r_park <= w_p2_stall || (r_park && !t_reinj2);
 	     r_vv_replay <= t_reinj2;
 	  end
      end // always_ff
@@ -3105,6 +3124,11 @@ endfunction
 	if(w_p2_hold)
 	  begin
 	     t_p2_ok = !(mem_q_almost_full||mem_q_full);
+	  end
+	/* the stall cycle takes nothing new: r_req2 is parked into r_park */
+	if(w_p2_stall)
+	  begin
+	     t_p2_ok = 1'b0;
 	  end
 `endif
 	
