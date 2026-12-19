@@ -808,6 +808,11 @@ endfunction
    wire w_match_link2 = r_link_reg_val &&
                         (r_link_reg == {r_req2.addr[`PA_WIDTH-1:`LG_L1D_CL_LEN],
                                         {`LG_L1D_CL_LEN{1'b0}}});
+   /* the port-2 op belongs to a flushed path: the drain is still on, or (VIVT: it was held
+    * in r_park across the restart) its era is over.  Answer and forget it on this pass --
+    * replaying it into the new era lost a CACHE op's answer (the next DRAIN hung), and a
+    * store would write a store-buffer slot the new era may own.  Commits are never dead. */
+   wire w_p2_dead = !r_req2.commit && (drain_ds_complete || (r_req2.restart_id != restart_color));
 `ifdef VIVT_L1D_FAST
    wire w_p2_go = !w_p2_stall;
 `else
@@ -908,7 +913,7 @@ endfunction
 	  end
 	/* Track the link at the IN-ORDER first pass (port2 = core_mem_req ingress);
 	 * misses replay via port1, which is OOO and must NOT touch the link. */
-	else if(r_got_req2 && w_p2_go && (r_req2.op == MEM_LL || r_req2.op == MEM_LLD))
+	else if(r_got_req2 && w_p2_go && !w_p2_dead && (r_req2.op == MEM_LL || r_req2.op == MEM_LLD))
 	  begin
 	     r_link_reg_val <= 1'b1;
 	     r_link_reg <= {r_req2.addr[`PA_WIDTH-1:`LG_L1D_CL_LEN], {`LG_L1D_CL_LEN{1'b0}}};
@@ -2839,7 +2844,7 @@ endfunction
      begin
 	/* a port-2 first pass that looks the line up for a cacheable access */
 	t_vv_cand2 = r_got_req2 && w_p2_go && ((r_state == ACTIVE) || (r_state == INJECT_RELOAD)) &&
-		     !r_req2.commit && !drain_ds_complete && !r_req2.bad_addr && !w_is_chop2 &&
+		     !r_req2.commit && !w_p2_dead && !r_req2.bad_addr && !w_is_chop2 &&
 		     (r_req2.op != MEM_MOV) && (r_req2.op != MEM_TLBP) &&
 		     t_remapped_req2.cached && !r_fill_conflict2;
 	/* the conventional path: legal translation for this access, and the line's PA tag */
@@ -2876,7 +2881,8 @@ endfunction
    wire w_xl_line = r_req2.mapped && !r_vv_replay;   /* fast-hit pass: the line translates */
    always_comb
      begin
-	w_p2_stall = r_got_req2 && w_p2_state_ok && r_req2.mapped && !r_vv_replay && !w_vv_fast2;
+	w_p2_stall = r_got_req2 && w_p2_state_ok && r_req2.mapped && !r_vv_replay && !w_vv_fast2 &&
+		     !w_p2_dead;   /* a dead op needs no translation */
      end
    assign w_mapped_addr = !r_req2.mapped ? r_req2.addr[`PA_WIDTH-1:0] :
 			  w_xl_line ? {r_tag_out2, r_req2.addr[TAG_LSB-1:0]} : w_cam_pa;
@@ -3226,7 +3232,7 @@ endfunction
 	 * clean and not just written by port 1 (rr_last_wr: the port-2 read could predate
 	 * that write) starts its fill here.  Anything else takes the MQ path. */
 	t_direct_fill = 1'b0;
-	t_direct_fill_ok = (r_state == ACTIVE) && r_got_req2 && !drain_ds_complete &&
+	t_direct_fill_ok = (r_state == ACTIVE) && r_got_req2 && !w_p2_dead &&
 			   r_req2.lsu_hold && !r_req2.is_store && t_remapped_req2.cached &&
 			   !t_port2_hit_cache && !r_hit_busy_addr2 &&
 			   mem_q_empty && !r_got_req && !rr_last_wr && !r_lock_cache &&
@@ -3272,7 +3278,7 @@ endfunction
 			 /* retired plain store: queue its write (fires at the MQ head) */
 			 t_push_miss = 1'b1;
 		      end
-		    else if(drain_ds_complete)
+		    else if(w_p2_dead)
 		      begin
 			 n_core_mem_rsp.dst_valid = r_req2.dst_valid;
 			 n_core_mem_rsp.bad_addr = r_req2.bad_addr;
