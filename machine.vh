@@ -65,6 +65,9 @@
 /* Stage B: the VIVT result decides port 2; the dtlb moves a cycle later (r_req2) and a
  * VIVT miss replays.  Requires VIVT_L1D. */
 `define VIVT_L1D_FAST 1
+/* VIVT L1I (l1i.sv): a mapped fetch hits on {VA tag, key}; the JTLB moves to the slow path
+ * (WAIT_FOR_TLB) and the micro-ITLB goes away. */
+`define VIVT_L1I 1
 
 /* Pipeline performance knobs (PERF_TOPDOWN.md has the measurements).  All off by
  * default; area/timing cost not yet characterized.

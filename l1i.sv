@@ -768,26 +768,45 @@ endfunction
    logic [`PA_WIDTH-1:0] r_ufast_pa;
    wire 		w_itlb_install = r_itlb_ready & w_itlb_hit;
 
+   wire [5:0] 		w_itlb_index;
+   wire 		w_itlb_odd;
+   wire [`N_TLB_ENTRIES-1:0] w_itlb_okv0, w_itlb_okv1;
    itlb u_itlb (
 		       .clk(clk),
 		       .reset(reset),
 		       .asid(asid),
+`ifdef VIVT_L1I
+		       /* VIVT: the JTLB serves only the slow path, so it looks up the
+			* REGISTERED fetch address (off the next-PC -> mipsseg recurrence);
+			* WAIT_FOR_TLB's dwell still covers the extra cycle (see there) */
+		       .active(r_mapped),
+		       .req(1'b1),
+		       .va(r_la_pc),
+`else
 		       .active(w_mapped),
 		       .req(1'b1),
 		       .va(w_la_pc),
+`endif
 		       .pa(w_itlb_pa),
 		       .hit(w_itlb_hit),
-		       .hit_index(),
+		       .hit_index(w_itlb_index),
 		       .dirty(),
 		       .valid(w_itlb_valid),
 		       .cache_attr(),     /* i-side cacheability unused (i-fetch cached) */
 		       .out_of_range(),   /* i-side address-error: TODO (d-side first) */
 		       .tlb_entry_in_valid(tlb_entry_in_valid),
 		       .tlb_entry_in(tlb_entry_in),
+`ifdef VIVT_L1I
+		       .install_en(1'b0),   /* VIVT: no micro-ITLB (never installs, prunes away) */
+`else
 		       .install_en(w_itlb_install),
+`endif
 		       .ufast_hit(w_ufast_hit),
 		       .ufast_pa(w_ufast_pa),
-		       .ufast_valid(w_ufast_valid)
+		       .ufast_valid(w_ufast_valid),
+		       .odd(w_itlb_odd),
+		       .okv0(w_itlb_okv0),
+		       .okv1(w_itlb_okv1)
 		       );
 
    always@(posedge clk)
@@ -807,6 +826,262 @@ endfunction
 	r_ufast_pa    <= reset ? 'd0  : w_ufast_pa;
      end
 
+`ifdef VIVT_L1I
+   /* ---------------- VIVT L1I ----------------
+    * Each way also holds {vtag, ti, odd, ep} (iv_tag) and a key-valid bit (r_ikv).  A
+    * MAPPED fetch hits when the line is valid and key-valid, the VA tag matches, and the
+    * key is current (ep == epoch[ti], entry ti still valid for this ASID), with no TLB
+    * write or ASID change in flight (stale).  The way is picked by the VA tag compare
+    * alone -- only it sits on the way-mux path; the key just gates the hit.  Two VA-tag
+    * matches in one set can only be a stale and a current binding of one VA (a current
+    * key names the line's PA, and a set never holds a PA twice): way 1 wins, and a stale
+    * way 1 just misses.  An UNMAPPED fetch keeps the PA-tag compare (its PA is r_la_pc,
+    * a flop).
+    *
+    * A mapped VIVT miss takes WAIT_FOR_TLB (the JTLB, now looking up the registered
+    * fetch address) and the consume after it runs the PA-tag compare as before; a PA hit
+    * there REBINDS the way (vtag + the key, read in that cycle), a PA miss captures the
+    * key and its fill installs it.  Kill-on-write (Murphi FILL_GUARD=2; the L1I has one
+    * miss in flight): the key is dropped -- rebind skipped, fill installed key-invalid --
+    * if any TLB write landed since the WAIT began (r_iv_tlbw, held through the fill) or is
+    * in the stale window, so a key always matches the translation the JTLB gave and no
+    * fetch-side quiesce is needed (the D side keeps its drain, dsheffie 12-17). */
+   localparam IV_VT_BITS = 2 + `SEGBITS - `LG_PG_SZ;
+`ifdef VIVT_EP_BITS
+   localparam IV_EP_BITS = `VIVT_EP_BITS;   /* sim: tiny epochs to exercise the wrap */
+`else
+   localparam IV_EP_BITS = 10;
+`endif
+   typedef struct packed {
+      logic [IV_VT_BITS-1:0] vt;
+      logic [5:0] 	     ti;
+      logic 		     odd;
+      logic [IV_EP_BITS-1:0] ep;
+   } iv_t;
+
+   iv_t r_iv_out0, r_iv_out1, t_iv_wr;
+   logic t_iv_rebind, t_iv_wr0, t_iv_wr1;
+   logic [L1I_NUM_SETS-1:0] r_ikv0, r_ikv1;
+   logic r_ikv_out0, r_ikv_out1;
+   logic r_iv_fillconf;   /* the array read raced a fill to its set: outputs are old */
+   logic r_iv_tlbw;       /* a TLB write since this WAIT_FOR_TLB began */
+   iv_t r_iv_fill, n_iv_fill;           /* the key a mapped miss captured for its fill */
+   logic r_iv_fill_ok, n_iv_fill_ok;
+   logic t_iv_fill_kv;                  /* the fill installs its key */
+   iv_t t_iv_wdata;
+   logic [`LG_L1I_NUM_SETS-1:0] t_iv_widx;
+   logic t_iv_we0, t_iv_we1;
+   wire [IV_EP_BITS-1:0] w_iv_ep0, w_iv_ep1, w_iv_ep_cap;
+   wire w_iv_wrap, w_iv_stale;
+   wire [IV_VT_BITS-1:0] w_iv_vt = {r_cache_pc[63:62], r_cache_pc[`SEGBITS-1:`LG_PG_SZ]};
+
+`ifdef VIVT_BUG_NOBUMP_I
+   localparam IV_BUG_NOBUMP = 1;   /* sim control: the I-side checker must fire */
+`else
+   localparam IV_BUG_NOBUMP = 0;
+`endif
+   vivt_key #(.EP_BITS(IV_EP_BITS), .BUG_NOBUMP(IV_BUG_NOBUMP)) ikey
+     (
+      .clk(clk),
+      .reset(reset),
+      .asid(asid),
+      .tlb_entry_in_valid(tlb_entry_in_valid),
+      .tlb_entry_in(tlb_entry_in),
+      .rd_ti(r_iv_out0.ti),
+      .rd_ep(w_iv_ep0),
+      .cap_ti(r_iv_out1.ti),
+      .cap_ep(w_iv_ep1),
+      .rd2_ti(w_itlb_index),
+      .rd2_ep(w_iv_ep_cap),
+      .wrap(w_iv_wrap),
+      .stale(w_iv_stale)
+      );
+
+   ram1r1w #(.WIDTH($bits(iv_t)), .LG_DEPTH(`LG_L1I_NUM_SETS)) iv_tag0
+     (
+      .clk(clk),
+      .rd_addr(t_cache_idx),
+      .wr_addr(t_iv_widx),
+      .wr_data(t_iv_wdata),
+      .wr_en(t_iv_we0),
+      .rd_data(r_iv_out0)
+      );
+
+   ram1r1w #(.WIDTH($bits(iv_t)), .LG_DEPTH(`LG_L1I_NUM_SETS)) iv_tag1
+     (
+      .clk(clk),
+      .rd_addr(t_cache_idx),
+      .wr_addr(t_iv_widx),
+      .wr_data(t_iv_wdata),
+      .wr_en(t_iv_we1),
+      .rd_data(r_iv_out1)
+      );
+
+   always_ff@(posedge clk)
+     begin
+	if(reset || w_iv_wrap)
+	  begin
+	     r_ikv0 <= '0;
+	     r_ikv1 <= '0;
+	  end
+	else
+	  begin
+	     if(t_iv_wr0)
+	       begin
+		  r_ikv0[r_cache_idx] <= 1'b1;
+	       end
+	     if(t_iv_wr1)
+	       begin
+		  r_ikv1[r_cache_idx] <= 1'b1;
+	       end
+	     /* a fill replaces the line: its key is the miss's, if it survived */
+	     if(mem_rsp_valid && !r_fill_way)
+	       begin
+		  r_ikv0[r_miss_pc[IDX_STOP-1:IDX_START]] <= t_iv_fill_kv;
+	       end
+	     if(mem_rsp_valid && r_fill_way)
+	       begin
+		  r_ikv1[r_miss_pc[IDX_STOP-1:IDX_START]] <= t_iv_fill_kv;
+	       end
+	  end
+	r_ikv_out0 <= r_ikv0[t_cache_idx];
+	r_ikv_out1 <= r_ikv1[t_cache_idx];
+	r_iv_fillconf <= mem_rsp_valid && (r_miss_pc[IDX_STOP-1:IDX_START] == t_cache_idx);
+	r_iv_fill <= n_iv_fill;
+	r_iv_fill_ok <= reset ? 1'b0 : n_iv_fill_ok;
+	r_iv_tlbw <= reset ? 1'b0 :
+		     ((r_state != WAIT_FOR_TLB) && (n_state == WAIT_FOR_TLB)) ? 1'b0 :
+		     (r_iv_tlbw | tlb_entry_in_valid);
+     end // always_ff
+
+   logic w_iv_vtm0, w_iv_vtm1, w_iv_kok0, w_iv_kok1, w_iv_hit;
+   always_comb
+     begin
+	w_iv_vtm0 = r_valid_out0 && r_ikv_out0 && (r_iv_out0.vt == w_iv_vt);
+	w_iv_vtm1 = r_valid_out1 && r_ikv_out1 && (r_iv_out1.vt == w_iv_vt);
+	w_iv_kok0 = (r_iv_out0.ep == w_iv_ep0) &&
+		    (r_iv_out0.odd ? w_itlb_okv1[r_iv_out0.ti] : w_itlb_okv0[r_iv_out0.ti]);
+	w_iv_kok1 = (r_iv_out1.ep == w_iv_ep1) &&
+		    (r_iv_out1.odd ? w_itlb_okv1[r_iv_out1.ti] : w_itlb_okv0[r_iv_out1.ti]);
+	w_iv_hit = r_mapped && !r_bad_va && !w_iv_stale && !r_iv_fillconf &&
+		   (w_iv_vtm1 ? w_iv_kok1 : (w_iv_vtm0 && w_iv_kok0));
+     end // always_comb
+
+   /* the JTLB result is valid only on the consume after WAIT_FOR_TLB (r_itlb_ready) */
+   wire 		w_eff_hit   = r_itlb_ready ? w_itlb_hit : w_iv_hit;
+   wire 		w_eff_valid = r_itlb_ready ? w_itlb_valid : 1'b1;
+   assign w_tlb_pc = r_mapped ? w_itlb_pa : r_la_pc[`PA_WIDTH-1:0];
+
+   wire w_conv0 = r_valid_out0 & (r_tag_out0 == w_tlb_pc[(`PA_WIDTH-1):TAG_LSB]);
+   wire w_conv1 = r_valid_out1 & (r_tag_out1 == w_tlb_pc[(`PA_WIDTH-1):TAG_LSB]);
+   wire w_ivpath = r_mapped && !r_itlb_ready;
+   wire w_sel1 = w_ivpath ? w_iv_vtm1 : w_conv1;
+   wire w_hit0 = w_ivpath ? (w_iv_hit && !w_iv_vtm1) : w_conv0;
+   wire w_hit1 = w_ivpath ? (w_iv_hit && w_iv_vtm1) : w_conv1;
+
+   always_comb
+     begin
+	t_iv_wr.vt = w_iv_vt;
+	t_iv_wr.ti = w_itlb_index;
+	t_iv_wr.odd = w_itlb_odd;
+	t_iv_wr.ep = w_iv_ep_cap;
+	/* rebind: the slow-path consume found the line by its PA */
+	t_iv_rebind = (r_state == ACTIVE) && r_req && r_mapped && r_itlb_ready &&
+		      w_itlb_hit && w_itlb_valid && !r_bad_va &&
+		      !w_iv_stale && !r_iv_tlbw && !r_iv_fillconf;
+	t_iv_wr0 = t_iv_rebind && w_conv0 && !w_conv1;
+	t_iv_wr1 = t_iv_rebind && w_conv1;
+	/* a slow-path PA miss captures the key for its fill (ACTIVE's t_miss arm starts the
+	 * fill exactly when this consume misses) */
+	n_iv_fill = r_iv_fill;
+	n_iv_fill_ok = r_iv_fill_ok;
+	if((r_state == ACTIVE) && t_miss)
+	  begin
+	     n_iv_fill = t_iv_wr;
+	     n_iv_fill_ok = t_iv_rebind && r_cached;
+	  end
+	t_iv_fill_kv = r_iv_fill_ok && r_mem_req_cacheable && !r_iv_tlbw && !tlb_entry_in_valid &&
+		       !w_iv_stale;
+	/* one write port: a rebind (ACTIVE) and a fill (INJECT_RELOAD) never share a cycle */
+	t_iv_wdata = mem_rsp_valid ? r_iv_fill : t_iv_wr;
+	t_iv_widx = mem_rsp_valid ? r_miss_pc[IDX_STOP-1:IDX_START] : r_cache_idx;
+	t_iv_we0 = mem_rsp_valid ? !r_fill_way : t_iv_wr0;
+	t_iv_we1 = mem_rsp_valid ? r_fill_way : t_iv_wr1;
+     end // always_comb
+
+`ifdef VERILATOR
+   /* sim-only reference: a 1-cycle CAM on the old timing (seg(n_cache_pc)), aligned with
+    * r_cache_pc, checks every VIVT fast hit: same PA line, translation present and valid */
+   wire [`PA_WIDTH-1:0] w_ichk_pa;
+   wire w_ichk_hit, w_ichk_valid;
+   tlb itlb_chk (
+	     .clk(clk),
+	     .reset(reset),
+	     .asid(asid),
+	     .active(w_mapped),
+	     .req(1'b1),
+	     .va(w_la_pc),
+	     .pa(w_ichk_pa),
+	     .hit(w_ichk_hit),
+	     .hit_index(),
+	     .dirty(),
+	     .valid(w_ichk_valid),
+	     .cache_attr(),
+	     .out_of_range(),
+	     .tlb_entry_in_valid(tlb_entry_in_valid),
+	     .tlb_entry_in(tlb_entry_in),
+	     .odd(),
+	     .okv0(),
+	     .okv1(),
+	     .okd0(),
+	     .okd1()
+	     );
+   longint unsigned r_iv_fast, r_iv_slow, r_iv_rebinds, r_iv_wraps, r_iv_viol;
+   always_ff@(posedge clk)
+     begin
+	if(reset)
+	  begin
+	     r_iv_fast <= 0;
+	     r_iv_slow <= 0;
+	     r_iv_rebinds <= 0;
+	     r_iv_wraps <= 0;
+	     r_iv_viol <= 0;
+	  end
+	else
+	  begin
+	     if((r_state == ACTIVE) && t_hit && w_ivpath)
+	       begin
+		  r_iv_fast <= r_iv_fast + 1;
+		  if(!(w_ichk_hit && w_ichk_valid &&
+		       (w_ichk_pa[`PA_WIDTH-1:TAG_LSB] == (w_iv_vtm1 ? r_tag_out1 : r_tag_out0))))
+		    begin
+		       r_iv_viol <= r_iv_viol + 1;
+		       $display("VIVT-I-VIOLATION cyc=%0d pc=%x chk_pa=%x tag0=%x tag1=%x sel1=%b hit=%b v=%b",
+				r_cycle, r_cache_pc, w_ichk_pa, r_tag_out0, r_tag_out1, w_iv_vtm1,
+				w_ichk_hit, w_ichk_valid);
+		    end
+	       end
+	     if((r_state != WAIT_FOR_TLB) && (n_state == WAIT_FOR_TLB))
+	       begin
+		  r_iv_slow <= r_iv_slow + 1;
+	       end
+	     if(t_iv_wr0 || t_iv_wr1)
+	       begin
+		  r_iv_rebinds <= r_iv_rebinds + 1;
+	       end
+	     if(w_iv_wrap)
+	       begin
+		  r_iv_wraps <= r_iv_wraps + 1;
+	       end
+	  end
+     end // always_ff
+   final
+     begin
+	$display("VIVT-I: fast %0d slow %0d rebind %0d wraps %0d VIOLATIONS %0d",
+		 r_iv_fast, r_iv_slow, r_iv_rebinds, r_iv_wraps, r_iv_viol);
+     end
+`endif // VERILATOR
+`else // !VIVT_L1I
    /* effective (source-agnostic) itlb result: a micro-TLB hit short-circuits the
     * 48-way so the consume/fault logic below is oblivious to which supplied the PA. */
    wire 		w_eff_hit   = w_itlb_hit | r_ufast_hit;
@@ -818,10 +1093,12 @@ endfunction
    
    wire w_hit0 = r_valid_out0 & (r_tag_out0 == w_tlb_pc[(`PA_WIDTH-1):TAG_LSB]);
    wire w_hit1 = r_valid_out1 & (r_tag_out1 == w_tlb_pc[(`PA_WIDTH-1):TAG_LSB]);
+   wire w_sel1 = w_hit1;
+`endif // VIVT_L1I
    always_comb
      begin
-	t_array_out = w_hit1 ? r_array_out1 : r_array_out0;
-	t_jump_out = w_hit1 ? r_jump_out1 : r_jump_out0;
+	t_array_out = w_sel1 ? r_array_out1 : r_array_out0;
+	t_jump_out = w_sel1 ? r_jump_out1 : r_jump_out0;
      end
    //always@(negedge clk)
    //begin
@@ -1028,7 +1305,11 @@ endfunction
 		    n_state = ACTIVE;
 		    t_clear_fq = 1'b1;
 		 end // if (n_restart_req)
+`ifdef VIVT_L1I
+	       else if(r_req && r_mapped && !r_itlb_ready && !w_iv_hit)
+`else
 	       else if(r_req && r_mapped && !r_itlb_ready && !r_ufast_hit)
+`endif
 		 begin
 		    /* MICRO-ITLB always-miss: this mapped fetch's translation is not yet
 		     * primed.  Go prime the (2-cycle) JTLB in WAIT_FOR_TLB, holding

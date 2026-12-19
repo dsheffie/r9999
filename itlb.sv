@@ -23,7 +23,10 @@ module itlb(clk,
 	   install_en,
 	   ufast_hit,
 	   ufast_pa,
-	   ufast_valid);
+	   ufast_valid,
+	   odd,
+	   okv0,
+	   okv1);
    
    input logic clk;
    input logic reset;
@@ -65,6 +68,14 @@ module itlb(clk,
    output logic	       ufast_hit;
    output logic [`PA_WIDTH-1:0] ufast_pa;
    output logic	       ufast_valid;
+
+   /* VIVT L1I (vivt_key.sv): which half of the matched pair the VA selects (aligned with
+    * hit_index), and per-entry "a fast hit through this entry may proceed" vectors,
+    * registered from the current entries + ASID (written & (ASID match | G) & V).  One
+    * cycle behind a TLB write or ASID change: the l1i blocks fast hits across that
+    * (vivt_key stale).  Mirrors tlb.sv. */
+   output logic	       odd;
+   output logic [`N_TLB_ENTRIES-1:0] okv0, okv1;
    
    /* bits 39 down to 12 */
 
@@ -267,9 +278,19 @@ module itlb(clk,
 	 * default to CCA==3 (cached) -- the l1d consumer ignores it when unmapped. */
 	cache_attr <= reset ? 3'd3 : (active ? w_cache : 3'd3);
 	pa      <= active ? w_pa4k : va[`PA_WIDTH-1:0];
+	odd     <= w_odd;
 	/* PA can't exceed MAX_PA now (pfn is exactly PA_WIDTH-12 wide) -> always 0 */
 	out_of_range <= 1'b0;
      end
+
+   always_ff@(posedge clk)
+     begin
+	for(integer k = 0; k < N; k = k + 1)
+	  begin
+	     okv0[k] <= r_tlb_written[k] & w_addr_space_match[k] & r_tlb[k].v0;
+	     okv1[k] <= r_tlb_written[k] & w_addr_space_match[k] & r_tlb[k].v1;
+	  end
+     end // always_ff
 
    /* ===== micro-ITLB (Step 2): small fully-assoc cache in front of the 48-way =====
     * A NU-entry translation cache; a hit gives the PA combinationally (1 cycle) so
