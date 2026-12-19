@@ -967,14 +967,22 @@ endfunction
 		   (w_iv_vtm1 ? w_iv_kok1 : (w_iv_vtm0 && w_iv_kok0));
      end // always_comb
 
+   /* NC_USE: an uncached fill is consumed once, then dropped, and it carries no key.  A
+    * mapped one is translated by its own miss (r_mem_req_addr; a miss is sent only on a
+    * valid JTLB hit) while no TLB write has landed since that lookup -- going back to
+    * WAIT_FOR_TLB would drop the line and refetch it forever. */
+   wire 		w_nc_xl = (r_state == NC_USE) && !r_iv_tlbw && !w_iv_stale;
    /* the JTLB result is valid only on the consume after WAIT_FOR_TLB (r_itlb_ready) */
-   wire 		w_eff_hit   = r_itlb_ready ? w_itlb_hit : w_iv_hit;
+   wire 		w_xl_rdy = r_itlb_ready || w_nc_xl;
+   wire 		w_eff_hit   = r_itlb_ready ? w_itlb_hit : (w_nc_xl || w_iv_hit);
    wire 		w_eff_valid = r_itlb_ready ? w_itlb_valid : 1'b1;
-   assign w_tlb_pc = r_mapped ? w_itlb_pa : r_la_pc[`PA_WIDTH-1:0];
+   assign w_tlb_pc = !r_mapped ? r_la_pc[`PA_WIDTH-1:0] :
+		     (r_state == NC_USE) ? {r_mem_req_addr[`PA_WIDTH-1:`LG_L1D_CL_LEN], r_la_pc[`LG_L1D_CL_LEN-1:0]} :
+		     w_itlb_pa;
 
    wire w_conv0 = r_valid_out0 & (r_tag_out0 == w_tlb_pc[(`PA_WIDTH-1):TAG_LSB]);
    wire w_conv1 = r_valid_out1 & (r_tag_out1 == w_tlb_pc[(`PA_WIDTH-1):TAG_LSB]);
-   wire w_ivpath = r_mapped && !r_itlb_ready;
+   wire w_ivpath = r_mapped && !w_xl_rdy;
    wire w_sel1 = w_ivpath ? w_iv_vtm1 : w_conv1;
    wire w_hit0 = w_ivpath ? (w_iv_hit && !w_iv_vtm1) : w_conv0;
    wire w_hit1 = w_ivpath ? (w_iv_hit && w_iv_vtm1) : w_conv1;
@@ -1306,7 +1314,7 @@ endfunction
 		    t_clear_fq = 1'b1;
 		 end // if (n_restart_req)
 `ifdef VIVT_L1I
-	       else if(r_req && r_mapped && !r_itlb_ready && !w_iv_hit)
+	       else if(r_req && r_mapped && !w_xl_rdy && !w_iv_hit)
 `else
 	       else if(r_req && r_mapped && !r_itlb_ready && !r_ufast_hit)
 `endif
