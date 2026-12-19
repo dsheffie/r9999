@@ -828,7 +828,7 @@ endfunction
 
 `ifdef VIVT_L1I
    /* ---------------- VIVT L1I ----------------
-    * Each way also holds {vtag, ti, odd, ep} (iv_tag) and a key-valid bit (r_ikv).  A
+    * Each way also holds {kv, vtag, ti, odd, ep} (iv_tag; kv = the key is valid).  A
     * MAPPED fetch hits when the line is valid and key-valid, the VA tag matches, and the
     * key is current (ep == epoch[ti], entry ti still valid for this ASID), with no TLB
     * write or ASID change in flight (stale).  The way is picked by the VA tag compare
@@ -853,6 +853,7 @@ endfunction
    localparam IV_EP_BITS = 10;
 `endif
    typedef struct packed {
+      logic 		     kv;     /* the key is valid */
       logic [IV_VT_BITS-1:0] vt;
       logic [5:0] 	     ti;
       logic 		     odd;
@@ -861,8 +862,8 @@ endfunction
 
    iv_t r_iv_out0, r_iv_out1, t_iv_wr;
    logic t_iv_rebind, t_iv_wr0, t_iv_wr1;
-   logic [L1I_NUM_SETS-1:0] r_ikv0, r_ikv1;
-   logic r_ikv_out0, r_ikv_out1;
+   wire w_iv_sweep_req;
+   wire [`LG_L1I_NUM_SETS-1:0] w_iv_sweep_idx;
    logic r_iv_fillconf;   /* the array read raced a fill to its set: outputs are old */
    logic r_iv_tlbw;       /* a TLB write since this WAIT_FOR_TLB began */
    iv_t r_iv_fill, n_iv_fill;           /* the key a mapped miss captured for its fill */
@@ -880,7 +881,7 @@ endfunction
 `else
    localparam IV_BUG_NOBUMP = 0;
 `endif
-   vivt_key #(.EP_BITS(IV_EP_BITS), .BUG_NOBUMP(IV_BUG_NOBUMP)) ikey
+   vivt_key #(.EP_BITS(IV_EP_BITS), .LG_SETS(`LG_L1I_NUM_SETS), .BUG_NOBUMP(IV_BUG_NOBUMP)) ikey
      (
       .clk(clk),
       .reset(reset),
@@ -894,7 +895,10 @@ endfunction
       .rd2_ti(w_itlb_index),
       .rd2_ep(w_iv_ep_cap),
       .wrap(w_iv_wrap),
-      .stale(w_iv_stale)
+      .stale(w_iv_stale),
+      .sweep_req(w_iv_sweep_req),
+      .sweep_idx(w_iv_sweep_idx),
+      .sweep_ack(!mem_rsp_valid)
       );
 
    ram1r1w #(.WIDTH($bits(iv_t)), .LG_DEPTH(`LG_L1I_NUM_SETS)) iv_tag0
@@ -919,33 +923,6 @@ endfunction
 
    always_ff@(posedge clk)
      begin
-	if(reset || w_iv_wrap)
-	  begin
-	     r_ikv0 <= '0;
-	     r_ikv1 <= '0;
-	  end
-	else
-	  begin
-	     if(t_iv_wr0)
-	       begin
-		  r_ikv0[r_cache_idx] <= 1'b1;
-	       end
-	     if(t_iv_wr1)
-	       begin
-		  r_ikv1[r_cache_idx] <= 1'b1;
-	       end
-	     /* a fill replaces the line: its key is the miss's, if it survived */
-	     if(mem_rsp_valid && !r_fill_way)
-	       begin
-		  r_ikv0[r_miss_pc[IDX_STOP-1:IDX_START]] <= t_iv_fill_kv;
-	       end
-	     if(mem_rsp_valid && r_fill_way)
-	       begin
-		  r_ikv1[r_miss_pc[IDX_STOP-1:IDX_START]] <= t_iv_fill_kv;
-	       end
-	  end
-	r_ikv_out0 <= r_ikv0[t_cache_idx];
-	r_ikv_out1 <= r_ikv1[t_cache_idx];
 	r_iv_fillconf <= mem_rsp_valid && (r_miss_pc[IDX_STOP-1:IDX_START] == t_cache_idx);
 	r_iv_fill <= n_iv_fill;
 	r_iv_fill_ok <= reset ? 1'b0 : n_iv_fill_ok;
@@ -957,8 +934,8 @@ endfunction
    logic w_iv_vtm0, w_iv_vtm1, w_iv_kok0, w_iv_kok1, w_iv_hit;
    always_comb
      begin
-	w_iv_vtm0 = r_valid_out0 && r_ikv_out0 && (r_iv_out0.vt == w_iv_vt);
-	w_iv_vtm1 = r_valid_out1 && r_ikv_out1 && (r_iv_out1.vt == w_iv_vt);
+	w_iv_vtm0 = r_valid_out0 && r_iv_out0.kv && (r_iv_out0.vt == w_iv_vt);
+	w_iv_vtm1 = r_valid_out1 && r_iv_out1.kv && (r_iv_out1.vt == w_iv_vt);
 	w_iv_kok0 = (r_iv_out0.ep == w_iv_ep0) &&
 		    (r_iv_out0.odd ? w_itlb_okv1[r_iv_out0.ti] : w_itlb_okv0[r_iv_out0.ti]);
 	w_iv_kok1 = (r_iv_out1.ep == w_iv_ep1) &&
@@ -989,6 +966,7 @@ endfunction
 
    always_comb
      begin
+	t_iv_wr.kv = 1'b1;
 	t_iv_wr.vt = w_iv_vt;
 	t_iv_wr.ti = w_itlb_index;
 	t_iv_wr.odd = w_itlb_odd;
@@ -1010,11 +988,15 @@ endfunction
 	  end
 	t_iv_fill_kv = r_iv_fill_ok && r_mem_req_cacheable && !r_iv_tlbw && !tlb_entry_in_valid &&
 		       !w_iv_stale;
-	/* one write port: a rebind (ACTIVE) and a fill (INJECT_RELOAD) never share a cycle */
+	/* one write port per way: a fill replaces the line, so its key is the miss's, if it
+	 * survived; a sweep clears both ways of a set (no rebind then: stale holds); else a
+	 * rebind.  A rebind (ACTIVE) and a fill (INJECT_RELOAD) never share a cycle. */
 	t_iv_wdata = mem_rsp_valid ? r_iv_fill : t_iv_wr;
-	t_iv_widx = mem_rsp_valid ? r_miss_pc[IDX_STOP-1:IDX_START] : r_cache_idx;
-	t_iv_we0 = mem_rsp_valid ? !r_fill_way : t_iv_wr0;
-	t_iv_we1 = mem_rsp_valid ? r_fill_way : t_iv_wr1;
+	t_iv_wdata.kv = mem_rsp_valid ? t_iv_fill_kv : !w_iv_sweep_req;
+	t_iv_widx = mem_rsp_valid ? r_miss_pc[IDX_STOP-1:IDX_START] :
+		    w_iv_sweep_req ? w_iv_sweep_idx : r_cache_idx;
+	t_iv_we0 = mem_rsp_valid ? !r_fill_way : (w_iv_sweep_req || t_iv_wr0);
+	t_iv_we1 = mem_rsp_valid ? r_fill_way : (w_iv_sweep_req || t_iv_wr1);
      end // always_comb
 
 `ifdef VERILATOR

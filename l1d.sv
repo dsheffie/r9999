@@ -2728,7 +2728,7 @@ endfunction
 
 `ifdef VIVT_L1D
    /* ---------------- VIVT L1D binding (stage A: SHADOW) ----------------
-    * Each set also holds {vtag, um, ti, odd, ep} (dc_vtag) and a key-valid bit (r_kv).
+    * Each set also holds {kv, vtag, um, ti, odd, ep} (dc_vtag; kv = the key is valid).
     * A port-2 access "fast-hits" when the line is valid and key-valid, the VA tag matches,
     * and the key is current: an unmapped line only for an unmapped access; a mapped line
     * only while ep == epoch[ti] and entry ti still allows the access (dtlb ok vectors).
@@ -2750,6 +2750,7 @@ endfunction
    localparam VV_EP_BITS = 10;
 `endif
    typedef struct packed {
+      logic 		     kv;     /* the key is valid */
       logic [VV_VT_BITS-1:0] vt;
       logic 		     um;     /* bound by an unmapped access */
       logic [5:0] 	     ti;
@@ -2759,14 +2760,18 @@ endfunction
 
    vv_t r_vv_out2, t_vv_wr;
    logic t_vv_wr_en;
-   logic [L1D_NUM_SETS-1:0] r_kv;
-   logic r_kv_out2, r_tagwr_conflict2;
+   logic r_tagwr_conflict2;
+   logic t_vv_ram_we;
+   logic [`LG_L1D_NUM_SETS-1:0] t_vv_ram_idx;
+   vv_t t_vv_ram_data;
+   wire w_vv_sweep_req;
+   wire [`LG_L1D_NUM_SETS-1:0] w_vv_sweep_idx;
    wire [VV_EP_BITS-1:0] w_vv_ep_cur, w_vv_ep_cap;
    wire w_vv_wrap, w_vv_stale;
    wire [`LG_L1D_NUM_SETS-1:0] w_req2_set = r_req2.addr[IDX_STOP-1:IDX_START];
    wire [VV_VT_BITS-1:0] w_req2_vt = {r_req2.addr[63:62], r_req2.addr[`SEGBITS-1:`LG_PG_SZ]};
 
-   vivt_key #(.EP_BITS(VV_EP_BITS)) vkey
+   vivt_key #(.EP_BITS(VV_EP_BITS), .LG_SETS(`LG_L1D_NUM_SETS)) vkey
      (
       .clk(clk),
       .reset(reset),
@@ -2780,38 +2785,35 @@ endfunction
       .rd2_ti(6'd0),
       .rd2_ep(),
       .wrap(w_vv_wrap),
-      .stale(w_vv_stale)
+      .stale(w_vv_stale),
+      .sweep_req(w_vv_sweep_req),
+      .sweep_idx(w_vv_sweep_idx),
+      .sweep_ack(!w_cacheable_mem_rsp_valid)
       );
+
+   /* dc_vtag's one write port: a fill replaces the line, so it clears the key (and wins); a
+    * sweep clears a set (no rebind then: stale holds); else a rebind */
+   always_comb
+     begin
+	t_vv_ram_we = w_cacheable_mem_rsp_valid || w_vv_sweep_req || t_vv_wr_en;
+	t_vv_ram_idx = w_cacheable_mem_rsp_valid ? r_mem_req_idx :
+		       w_vv_sweep_req ? w_vv_sweep_idx : w_req2_set;
+	t_vv_ram_data = t_vv_wr;
+	t_vv_ram_data.kv = !(w_cacheable_mem_rsp_valid || w_vv_sweep_req);
+     end // always_comb
 
    ram1r1w #(.WIDTH($bits(vv_t)), .LG_DEPTH(`LG_L1D_NUM_SETS)) dc_vtag
      (
       .clk(clk),
       .rd_addr(t_cache_idx2),
-      .wr_addr(w_req2_set),
-      .wr_data(t_vv_wr),
-      .wr_en(t_vv_wr_en),
+      .wr_addr(t_vv_ram_idx),
+      .wr_data(t_vv_ram_data),
+      .wr_en(t_vv_ram_we),
       .rd_data(r_vv_out2)
       );
 
    always_ff@(posedge clk)
      begin
-	if(reset || w_vv_wrap)
-	  begin
-	     r_kv <= '0;
-	  end
-	else
-	  begin
-	     if(t_vv_wr_en)
-	       begin
-		  r_kv[w_req2_set] <= 1'b1;
-	       end
-	     /* a fill replaces the line: its key goes (after the rebind: the fill wins) */
-	     if(w_cacheable_mem_rsp_valid)
-	       begin
-		  r_kv[r_mem_req_idx] <= 1'b0;
-	       end
-	  end
-	r_kv_out2 <= r_kv[t_cache_idx2];
 	/* the port-2 read raced a fill's tag write to the same set: its outputs are old */
 	r_tagwr_conflict2 <= w_cacheable_mem_rsp_valid && (r_mem_req_idx == t_cache_idx2);
      end // always_ff
@@ -2830,7 +2832,7 @@ endfunction
 			    (r_vv_out2.odd ? w_tlb_okd1[r_vv_out2.ti] : w_tlb_okd0[r_vv_out2.ti]) :
 			    (r_vv_out2.odd ? w_tlb_okv1[r_vv_out2.ti] : w_tlb_okv0[r_vv_out2.ti]));
 	  end
-	w_vv_hit2 = r_valid_out2 && r_kv_out2 && (r_vv_out2.vt == w_req2_vt) && t_vv_key_ok &&
+	w_vv_hit2 = r_valid_out2 && r_vv_out2.kv && (r_vv_out2.vt == w_req2_vt) && t_vv_key_ok &&
 		    !w_vv_stale && !r_tagwr_conflict2;
      end // always_comb
 
@@ -2846,6 +2848,7 @@ endfunction
 		     r_valid_out2 && (r_tag_out2 == w_tlb_tag2);
 	/* rebind: the conventional path hit a line VIVT did not */
 	t_vv_wr_en = t_vv_cand2 && !w_vv_hit2 && t_conv_ok2 && !r_tagwr_conflict2 && !w_vv_stale;
+	t_vv_wr.kv = 1'b1;
 	t_vv_wr.vt = w_req2_vt;
 	t_vv_wr.um = !r_req2.mapped;
 	t_vv_wr.ti = w_tlb_index;

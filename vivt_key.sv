@@ -10,9 +10,12 @@
  * skipped a needed bump, caught by the ISS fork).  V/D/ASID are not in the key: the hit
  * reads the dtlb's per-entry ok vectors.
  *
- * Wrap: when any epoch wraps to 0, `wrap` pulses and the l1d clears every line's key-valid
- * bit (a superset of the per-entry sweep the model proved; data is untouched, the next
- * access rebinds).  `stale` covers the cycles in which the dtlb's registered ok vectors and
+ * Wrap: the key-valid bit lives in the cache's key RAM, so when any epoch wraps to 0 a
+ * sweep clears it one set per cycle (sweep_req/sweep_idx, sweep_ack = the cache gave it the
+ * RAM's write port).  `stale` holds until the last clear is visible to a read, so no
+ * pre-wrap key is ever used (Murphi SWEEP_ATOMIC=0; data is untouched, the next access
+ * rebinds).  Another wrap restarts the sweep, and reset runs one.  10 bits wrap 73 times in
+ * a 600M-cycle IRIX boot.  `stale` covers the cycles in which the dtlb's registered ok vectors and
  * a CAM result may predate a TLB write or ASID change: no fast hit, no rebind. */
 module vivt_key(clk,
 		reset,
@@ -26,8 +29,12 @@ module vivt_key(clk,
 		rd2_ti,
 		rd2_ep,
 		wrap,
-		stale);
+		stale,
+		sweep_req,
+		sweep_idx,
+		sweep_ack);
    parameter EP_BITS = 10;
+   parameter LG_SETS = 10;     /* sets in the cache whose keys are swept */
    parameter BUG_NOBUMP = 0;   /* sim control for one instance: the checker must fire */
    input logic clk;
    input logic reset;
@@ -44,6 +51,9 @@ module vivt_key(clk,
    output logic [EP_BITS-1:0] rd2_ep;
    output logic wrap;
    output logic stale;
+   output logic sweep_req;
+   output logic [LG_SETS-1:0] sweep_idx;
+   input logic sweep_ack;
 
    localparam N = `N_TLB_ENTRIES;
 
@@ -127,10 +137,45 @@ module vivt_key(clk,
 	r_asid <= asid;
      end // always_ff
 
+   logic r_sweep, r_sweep_d1;
+   logic [LG_SETS-1:0] r_sweep_idx;
+   always_ff@(posedge clk)
+     begin
+	if(reset)
+	  begin
+	     r_sweep <= 1'b1;
+	     r_sweep_d1 <= 1'b1;
+	     r_sweep_idx <= 'd0;
+	  end
+	else
+	  begin
+	     /* a read in the cycle of the last clear still returns the old word */
+	     r_sweep_d1 <= r_sweep;
+	     if(r_wrap)
+	       begin
+		  r_sweep <= 1'b1;
+		  r_sweep_idx <= 'd0;
+	       end
+	     else if(r_sweep && sweep_ack)
+	       begin
+		  r_sweep <= (r_sweep_idx != {LG_SETS{1'b1}});
+		  r_sweep_idx <= r_sweep_idx + 'd1;
+	       end
+	  end
+     end // always_ff
+`ifdef VIVT_BUG_NOSWEEP
+   assign sweep_req = 1'b0;   /* sim control: with no clears the checker must fire */
+   wire w_sweeping = 1'b0;
+`else
+   assign sweep_req = r_sweep;
+   wire w_sweeping = r_sweep | r_sweep_d1;
+`endif
+   assign sweep_idx = r_sweep_idx;
+
    assign rd_ep = r_epoch[rd_ti];
    assign cap_ep = r_epoch[cap_ti];
    assign rd2_ep = r_epoch[rd2_ti];
    assign wrap = r_wrap;
-   assign stale = (|r_stale_sr) || tlb_entry_in_valid || (asid != r_asid);
+   assign stale = (|r_stale_sr) || tlb_entry_in_valid || (asid != r_asid) || w_sweeping;
 
 endmodule // vivt_key
