@@ -1153,10 +1153,10 @@ endfunction
       return e;
    endfunction
 
-   logic [N_LSU-1:0] t_sb_row, t_sb_older, t_sb_match, t_sb_youngest;
+   logic [N_LSU-1:0] r_sb_row, t_sb_older, t_sb_match, t_sb_youngest;
    logic [N_LSU-1:0] t_sb_omatch, t_sb_tageq;
    logic 			   t_sb_yfull;
-   logic [15:0] 	 t_ld_mask2;
+   logic [15:0] 	 r_ld_mask2;
    logic [`LG_MEM_SCHED_ENTRIES-1:0] t_sb_y;
    logic 				   t_sb_fwd, t_sb_blk;
    blk_code_t				   t_sb_code;
@@ -1164,10 +1164,18 @@ endfunction
    logic [L1D_CL_LEN_BITS-1:0] 		   t_sb_line, t_sb_bytes;
    logic 				   w_sb_fwd_op;
 
+   /* r_req2's byte mask and LSU age-matrix row, computed a cycle early so the
+    * store-buffer compare starts from flops.  A row one cycle stale is safe under the
+    * live mask: a freed slot is invalid for at least a cycle before it is reallocated. */
+   always_ff@(posedge clk)
+     begin
+	/* this is n_req2, written as a late select: the accept (t_got_req2) arrives last */
+	r_sb_row <= t_got_req2 ? lsu_sb.matrix[core_mem_req.lsu_idx*N_LSU +: N_LSU] :
+		    lsu_sb.matrix[r_req2.lsu_idx*N_LSU +: N_LSU];
+	r_ld_mask2 <= t_got_req2 ? make_mask(core_mem_req) : r_ld_mask2;
+     end
    always_comb
      begin
-	t_ld_mask2 = make_mask(r_req2);
-	t_sb_row = lsu_sb.matrix[r_req2.lsu_idx*N_LSU +: N_LSU];
 	t_sb_y = 'd0;
 	for(integer j = 0; j < N_LSU; j = j + 1)
 	  begin
@@ -1175,13 +1183,13 @@ endfunction
 	      * the slot is freed and a reuse never sets it again.  (A 1-bit slot epoch aliased
 	      * when a GPR<->FPR move and then a store reused the slot while the load waited
 	      * to compare: the load blocked on a store younger than itself.) */
-	     t_sb_older[j] = r_req2.lsu_older_st[j] & lsu_sb.live[j] & t_sb_row[j];
+	     t_sb_older[j] = r_req2.lsu_older_st[j] & lsu_sb.live[j] & r_sb_row[j];
 	     /* split the line compare: the in-page part comes from r_req2 (a flop, and the
 	      * same in the VA and the PA), the tag part from w_mapped_addr (under VIVT the
 	      * L1D tag BRAM output).  Only the cheap tag compare sits after the BRAM. */
 	     t_sb_omatch[j] = t_sb_older[j] &
 			      (r_sb_pa[j][TAG_LSB-1:`LG_L1D_CL_LEN] == r_req2.addr[TAG_LSB-1:`LG_L1D_CL_LEN]) &
-			      (|(r_sb_mask[j] & t_ld_mask2));
+			      (|(r_sb_mask[j] & r_ld_mask2));
 	     t_sb_tageq[j] = (r_sb_pa[j][`PA_WIDTH-1:TAG_LSB] == w_mapped_addr[`PA_WIDTH-1:TAG_LSB]);
 	     t_sb_match[j] = t_sb_omatch[j] & t_sb_tageq[j];
 	  end
@@ -1208,7 +1216,7 @@ endfunction
 	/* forward when the youngest overlapping older store covers every load byte */
 	t_sb_fwd = t_sb_yfull & lsu_sb.data_ok[t_sb_y] & r_sb_cached[t_sb_y] & t_remapped_req2.cached &
 		   w_sb_fwd_op &
-		   ((t_ld_mask2 & ~r_sb_mask[t_sb_y]) == 16'd0);
+		   ((r_ld_mask2 & ~r_sb_mask[t_sb_y]) == 16'd0);
 `ifdef NO_SB_FWD
 	t_sb_fwd = 1'b0;   /* experiment: an overlapping older store blocks the load until it drains */
 `endif
@@ -1220,7 +1228,7 @@ endfunction
 	t_sb_blk_st = t_remapped_req2.cached ? t_sb_match : t_sb_older;
 `ifndef NO_SB_FWD
 	if(t_remapped_req2.cached && t_sb_yfull && !lsu_sb.data_ok[t_sb_y] && r_sb_cached[t_sb_y] && w_sb_fwd_op &&
-	   ((t_ld_mask2 & ~r_sb_mask[t_sb_y]) == 16'd0))
+	   ((r_ld_mask2 & ~r_sb_mask[t_sb_y]) == 16'd0))
 	  begin
 	     /* only the data is missing: wait for it, not for the drain */
 	     t_sb_code = BLK_SB_DATA;
