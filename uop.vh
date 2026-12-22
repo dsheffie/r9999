@@ -347,7 +347,7 @@ endfunction // is_mult
  * CP0 as ONE register whose versions become ready at retire: CP0 ops are totally
  * ordered, nothing else waits on them.  (D)MTC0 data is staged per ROB entry at exec
  * and committed at retire (exec.sv r_cp0_stage_*). */
-function logic is_cp0_wr(opcode_t op);
+function logic is_cp0_wr(logic [7:0] op);
    logic     x;
    case(op)
      MTC0:
@@ -387,7 +387,7 @@ function logic is_cp0_rd(opcode_t op);
    return x;
 endfunction // is_cp0_rd
 
-function logic is_xflush(opcode_t op);
+function logic is_xflush(logic [7:0] op);
    logic     x;
    case(op)
      XFLUSH:
@@ -426,7 +426,7 @@ function logic is_lsu_store(opcode_t op);
 	  (op == SWL) | (op == SWR) | (op == SDL) | (op == SDR) | (op == SC) | (op == SCD);
 endfunction
 
-function logic is_store(opcode_t op);
+function logic is_store(logic [7:0] op);
    logic     x;
    case(op)
      SB:
@@ -462,7 +462,7 @@ function logic is_store(opcode_t op);
    return x;
 endfunction // is_store
 
-function logic is_load(opcode_t op);
+function logic is_load(logic [7:0] op);
    logic     x;
    case(op)
      LB:

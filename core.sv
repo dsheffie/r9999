@@ -395,6 +395,18 @@ module core(clk,
    output logic 			  got_ud;
    output logic 			  got_bad_addr;
    output logic [`LG_ROB_ENTRIES:0] 	  inflight;
+   /* declared ahead of first use (strict tools such as XSIM reject use before declaration) */
+   wire					  w_in_64b_kernel_mode;
+   wire					  w_in_64b_supervisor_mode;
+   wire					  w_in_64b_user_mode;
+   localparam N_ROB_ENTRIES = (1<<`LG_ROB_ENTRIES);
+   logic	n_step_last, r_step_last, t_step_edge;
+   logic [63:0] r_cycle;
+   logic [31:0] r_serialize_cycle;
+   logic t_wr_epc, t_wr_cause, t_wr_badvaddr;
+   wire w_rob_empty;
+   wire w_rob_head_complete;
+   wire	w_rob_next_head_complete;
    output logic [N_ROB_ENTRIES-1:0] dbg_rob_inflight;
    output logic [4:0]			  core_state;
    
@@ -453,9 +465,6 @@ module core(clk,
 	end
    endgenerate
 
-   wire					  w_in_64b_kernel_mode;
-   wire					  w_in_64b_supervisor_mode;
-   wire					  w_in_64b_user_mode;
    wire					  w_cu1;   /* Status.CU1 (FPU enable) from exec -> decode CP1 CpU gate */
    wire					  w_fr;    /* Status.FR (FP reg mode) from exec -> decode FR=0 odd-reg gate */
    wire					  w_irq_pending;
@@ -477,7 +486,6 @@ module core(clk,
    localparam N_PRF_ENTRIES = (1<<`LG_PRF_ENTRIES);
    /* N_ROB_ENTRIES = pointer index space (masks/ports indexed by rob_ptr stay 2^LG);
     * ROB_ENTRIES = real capacity (storage arrays, pointer wrap) */
-   localparam N_ROB_ENTRIES = (1<<`LG_ROB_ENTRIES);
    localparam ROB_ENTRIES = `ROB_ENTRIES;
    localparam ROB_POW2 = (ROB_ENTRIES == N_ROB_ENTRIES);
    localparam N_UQ_ENTRIES = (1<<`LG_UQ_ENTRIES);
@@ -1098,7 +1106,6 @@ module core(clk,
    assign dbg_wp_data = 32'd0;
 `endif
 
-   logic	n_step_last, r_step_last, t_step_edge;
    always_comb
      begin
 	n_step_last = r_step_last;
@@ -1895,8 +1902,6 @@ module core(clk,
    assign took_branch = r_took_branch;
    
    
-   logic [63:0] r_cycle;
-   logic [31:0] r_serialize_cycle;
    logic [31:0] r_daddiu_decode_cycle;
    always_ff@(posedge clk)
      begin
@@ -2398,16 +2403,15 @@ module core(clk,
 	  end
      end // always_ff@ (negedge clk)
 `endif
-   logic t_wr_epc, t_wr_cause, t_wr_badvaddr;
    logic t_restart_complete;
    
    wire	w_rob_next_empty = (r_rob_next_head_ptr == r_rob_tail_ptr);
-   wire w_rob_empty = (r_rob_head_ptr == r_rob_tail_ptr);
+   assign w_rob_empty = (r_rob_head_ptr == r_rob_tail_ptr);
 
-   wire w_rob_head_complete = r_rob_sd_complete[r_rob_head_ptr[`LG_ROB_ENTRIES-1:0]] &
+   assign w_rob_head_complete = r_rob_sd_complete[r_rob_head_ptr[`LG_ROB_ENTRIES-1:0]] &
 	r_rob_complete[r_rob_head_ptr[`LG_ROB_ENTRIES-1:0]];
    
-   wire	w_rob_next_head_complete = r_rob_sd_complete[r_rob_next_head_ptr[`LG_ROB_ENTRIES-1:0]] &
+   assign w_rob_next_head_complete = r_rob_sd_complete[r_rob_next_head_ptr[`LG_ROB_ENTRIES-1:0]] &
 	r_rob_complete[r_rob_next_head_ptr[`LG_ROB_ENTRIES-1:0]];
    
 								      
@@ -3145,6 +3149,7 @@ module core(clk,
 	       t_bump_rob_head = 1'b1;
 	       n_state = WRITE_EPC;
 	       n_epc = (t_rob_head.in_delay_slot ? (t_rob_head.pc - 'd4) : t_rob_head.pc);
+`ifdef VERILATOR
 	       $display(">>>>>>>> at cycle %d, taking fault for EPC %x, cause %d, store %b, load %b, badaddr %x, opcode %d, fault cnt %d", 
 			r_cycle, n_epc, n_cause, is_store(t_rob_head.opcode), is_load(t_rob_head.opcode), n_badvaddr,
 			t_rob_head.opcode,
@@ -3157,6 +3162,7 @@ module core(clk,
 		 begin
 		    $stop();
 		 end
+`endif
 	       
 	       n_exc_in_delay = t_rob_head.in_delay_slot;
 	    end

@@ -292,6 +292,27 @@ module exec(clk,
 
    output tlb_data_t	             tlb_entry_out;
    output logic			     tlb_entry_out_valid;
+   /* declared ahead of first use (strict tools such as XSIM reject use before declaration) */
+   localparam N_FCR_PRF_ENTRIES = (1<<`LG_FCR_PRF_ENTRIES);
+   wire [`LG_FCR_PRF_ENTRIES-1:0] w_fpu_fcr_ptr;
+   logic [`VPN2_WIDTH-1:0] n_entryhi_vpn2, r_entryhi_vpn2;
+   wire w_skid_bypass;
+   logic t_fp_uq_empty, t_fp_uq_full, t_fp_uq_next_full;
+   logic t_push_one_fp, t_push_two_fp, t_pop_fp_uq;
+   logic [N_FCR_PRF_ENTRIES-1:0] r_fcr_prf_inflight, n_fcr_prf_inflight;
+   wire [63:0] w_fpu_result;
+   wire        w_fpu_result_valid, w_fpu_fcr_valid;
+   wire [`LG_PRF_ENTRIES-1:0]     w_fpu_dst_ptr;
+   logic        r_cvt_valid;
+   logic [`LG_PRF_ENTRIES-1:0] r_cvt_dst;
+   logic [63:0] r_cvt_result;
+   wire w_bad_seg_perms;
+   logic [1:0]  r_entryhi_r, n_entryhi_r;
+   logic r_sr_erl, n_sr_erl;
+   logic [31:0] r_fcsr, n_fcsr;
+   logic [5:0] r_wired, n_wired, r_random, n_random;
+   logic [5:0] r_index, n_index;
+   logic [`M_WIDTH-1:0]	n_epc, r_epc, n_badvaddr, r_badvaddr;
 
    /* The shadow TLB is the CP0 maintenance mirror (TLBR/TLBWI/TLBWR): a plain
     * indexed 48-entry RAM (registered read by r_index, write by r_tlb_index) --
@@ -1723,7 +1744,7 @@ module exec(clk,
    /* bypass the FIFO when it is empty and a fresh AGU'd request is ready this
     * cycle: drive t_mem_tail straight to the L1D (which accepts combinationally
     * and registers into r_req2), saving the enqueue->dequeue cycle. */
-   wire w_skid_bypass = (r_mq_head_ptr == r_mq_tail_ptr) & r_mem_ready;
+   assign w_skid_bypass = (r_mq_head_ptr == r_mq_tail_ptr) & r_mem_ready;
    assign mem_req       = w_skid_bypass ? t_mem_tail : t_mem_head;
    assign mem_req_valid = !mem_q_empty | r_mem_ready;
 `else
@@ -1847,7 +1868,6 @@ module exec(clk,
    // FP execution pipe (mirrors mipscore: in-order FP UQ -> fpu -> port 2)
    // =================================================================
    localparam N_FP_UQ_ENTRIES   = (1<<`LG_FP_UQ_ENTRIES);
-   localparam N_FCR_PRF_ENTRIES = (1<<`LG_FCR_PRF_ENTRIES);
 
    /* FP issue queue: a normal circular queue, issued strictly in-order (no
     * scheduler) -- exactly like mipscore.  Sources wake on r_fp_prf_inflight /
@@ -1855,11 +1875,9 @@ module exec(clk,
     * own ROB port (complete_bundle_2) with no shared writeback-bitvec. */
    uop_t r_fp_uq[N_FP_UQ_ENTRIES];
    uop_t fp_uq;
-   logic t_fp_uq_empty, t_fp_uq_full, t_fp_uq_next_full;
    logic [`LG_FP_UQ_ENTRIES:0] r_fp_uq_head_ptr, n_fp_uq_head_ptr;
    logic [`LG_FP_UQ_ENTRIES:0] r_fp_uq_tail_ptr, n_fp_uq_tail_ptr;
    logic [`LG_FP_UQ_ENTRIES:0] r_fp_uq_next_tail_ptr, n_fp_uq_next_tail_ptr;
-   logic t_push_one_fp, t_push_two_fp, t_pop_fp_uq;
 
    /* renamed FCR (FP condition-code byte) physical register file */
    logic [7:0] r_fcr_prf[N_FCR_PRF_ENTRIES-1:0];
@@ -1872,15 +1890,10 @@ module exec(clk,
 	 fcc_expand = {cc[7:1], 1'b0, cc[0], 23'd0};
       end
    endfunction
-   logic [N_FCR_PRF_ENTRIES-1:0] r_fcr_prf_inflight, n_fcr_prf_inflight;
 
    /* fpu outputs */
-   wire [63:0] w_fpu_result;
    wire [4:0]  w_fpu_fflags;
    wire        w_fpu_denorm;
-   wire        w_fpu_result_valid, w_fpu_fcr_valid;
-   wire [`LG_PRF_ENTRIES-1:0]     w_fpu_dst_ptr;
-   wire [`LG_FCR_PRF_ENTRIES-1:0] w_fpu_fcr_ptr;
    wire [`LG_ROB_ENTRIES-1:0]     w_fpu_rob_ptr;
 
    /* single-cycle FP convert (fpu_f2i / fpu_i2f) -- shares the bank0 write port +
@@ -1902,10 +1915,7 @@ module exec(clk,
    wire [63:0] w_f2i_out, w_i2f_out, w_f2f_out;
    wire [4:0]  w_f2i_fflags, w_i2f_fflags, w_f2f_fflags;
    wire        w_f2f_denorm;
-   logic        r_cvt_valid;
-   logic [`LG_PRF_ENTRIES-1:0] r_cvt_dst;
    logic [`LG_ROB_ENTRIES-1:0] r_cvt_rob;
-   logic [63:0] r_cvt_result;
    logic [4:0]  r_cvt_fflags;
    logic        r_cvt_denorm;   /* CVT.S.D narrow underflow / denorm operand -> E-trap */
    /* head-op (fp_uq) and issue-op (r_fp_iss_uop) convert classification */
@@ -3889,7 +3899,6 @@ module exec(clk,
 		 .in_64b_supervisor_mode(in_64b_supervisor_mode),
 		 .in_64b_user_mode(in_64b_user_mode));
 
-   wire w_bad_seg_perms;
 
    always_comb
      begin
@@ -4436,8 +4445,6 @@ module exec(clk,
    assign putchar_fifo_rptr = r_rd_pc_idx;
 
    logic [7:0]  r_entryhi_asid, n_entryhi_asid;
-   logic [1:0]  r_entryhi_r, n_entryhi_r;
-   logic [`VPN2_WIDTH-1:0] n_entryhi_vpn2, r_entryhi_vpn2;
    logic [`ENTRYLO_PFN_WIDTH-1:0] n_entrylo0_pfn, r_entrylo0_pfn;
    logic [2:0]  n_entrylo0_c, r_entrylo0_c;
    logic n_entrylo0_d, r_entrylo0_d;
@@ -4472,11 +4479,9 @@ module exec(clk,
    /* exception level */
    logic r_sr_exl, n_sr_exl;
    /* error level */
-   logic r_sr_erl, n_sr_erl;
 
    /* FP control/status register FCR31 (FCSR). No FP arithmetic is implemented,
     * so this is a plain holding register: ctc1 writes it, cfc1 reads it. */
-   logic [31:0] r_fcsr, n_fcsr;
    
    logic	r_toggle, n_toggle;
    
@@ -4522,12 +4527,10 @@ module exec(clk,
    /* tlb shutdown */
    logic       r_sr_ts, n_sr_ts;
    /* wired and random */
-   logic [5:0] r_wired, n_wired, r_random, n_random;
    /* 6-bit Random reset/wrap value (unsized `N_TLB_ENTRIES-1 trips WIDTH at 64) */
    localparam [5:0] RANDOM_MAX = 6'(`N_TLB_ENTRIES-1);
    
    logic       r_index_probe_failed, n_index_probe_failed;
-   logic [5:0] r_index, n_index;
    tlb_stored_t r_tlb_entry;   /* TLBR read-back: stored type (no entry field) */
 `ifdef ENABLE_R10000
    /* the EntryLo PFN bits the translating TLBs do not store (ENTRYLO_PFN_WIDTH above
@@ -4538,7 +4541,6 @@ module exec(clk,
 `endif
    
    
-   logic [`M_WIDTH-1:0]	n_epc, r_epc, n_badvaddr, r_badvaddr;
    assign exec_epc = r_epc;
    assign sr_bev = r_sr_bev;
    assign sr_exl = r_sr_exl;

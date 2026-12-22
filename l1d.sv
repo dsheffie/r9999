@@ -165,6 +165,11 @@ module l1d(clk,
    input logic 			     restart_valid;
    input logic			     clr_link_reg;
    output logic			     memq_empty;
+   /* declared ahead of first use (strict tools such as XSIM reject use before declaration) */
+   localparam N_LSU = 1 << `LG_MEM_SCHED_ENTRIES;
+   localparam N_ROB_ENTRIES = (1<<`LG_ROB_ENTRIES);
+   logic [2*N_ROB_ENTRIES-1:0] r_rob_inflight;   /* indexed {restart color, rob_ptr} */
+   logic [63:0] 	 r_sb_data[N_LSU-1:0];
    output logic [N_ROB_ENTRIES-1:0] dbg_rob_inflight;
    input logic 			     drain_ds_complete;
    input logic [(1<<`LG_ROB_ENTRIES)-1:0] dead_rob_mask;
@@ -773,9 +778,7 @@ endfunction
 	  end
      end // always_ff@ (posedge clk)
 
-   localparam N_ROB_ENTRIES = (1<<`LG_ROB_ENTRIES);
    logic [N_ROB_ENTRIES-1:0] r_missed;
-   logic [2*N_ROB_ENTRIES-1:0] r_rob_inflight;   /* indexed {restart color, rob_ptr} */
 
    logic r_link_reg_val;
    logic [`PA_WIDTH-1:0] r_link_reg;
@@ -1070,14 +1073,12 @@ endfunction
     * separately from the LSU (lsu_sb.data_*).  The LSU owns liveness, age,
     * retirement and drain; a load compares against the slots its LSU entry saw as
     * older stores at issue (lsu_older_st), still holding the same store (epoch). */
-   localparam N_LSU = 1 << `LG_MEM_SCHED_ENTRIES;
    logic [`PA_WIDTH-1:0] r_sb_pa[N_LSU-1:0];
    logic [`LG_L1D_NUM_SETS-1:0] r_sb_idx[N_LSU-1:0];   /* the store's L1D set (C2) */
    logic [15:0] 	 r_sb_mask[N_LSU-1:0];
    mem_op_t		 r_sb_op[N_LSU-1:0];
    logic [N_LSU-1:0] 	 r_sb_cached;
    logic [N_LSU-1:0] 	 r_sb_scok;       /* SC/SCD: link held at the address pass */
-   logic [63:0] 	 r_sb_data[N_LSU-1:0];
    logic 		 t_sb_wr;
    /* pipetrace: the port-2 / port-1 outcome for this cycle's op (0 = none) */
    logic [7:0] 		 t_pt2, t_pt1;

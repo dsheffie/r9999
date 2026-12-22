@@ -155,6 +155,8 @@ module l2(clk,
    output logic 	      l1i_blk_inv_req;
    output logic [`PA_WIDTH-1:0] l1i_blk_inv_addr;
    input logic 		      l1i_blk_inv_done;
+   /* declared ahead of first use (strict tools such as XSIM reject use before declaration) */
+   logic [`PA_WIDTH-1:7] r_blk_addr, n_blk_addr;
    logic 		      r_probe_req, n_probe_req;
    logic [`PA_WIDTH-1:0]      r_probe_addr, n_probe_addr;
    logic [`L1D_N_COLOUR-1:0]  r_probe_colour, n_probe_colour;
@@ -224,7 +226,6 @@ module l2(clk,
    logic 	       r_blk_l1i_done, n_blk_l1i_done;
    assign l1i_blk_inv_req = r_blk_l1i_req;
    assign l1i_blk_inv_addr = {r_blk_addr, 7'd0};
-   logic [`PA_WIDTH-1:7] r_blk_addr, n_blk_addr;
    logic [5:0] 	       r_blk_op, n_blk_op;
    logic 	       r_blk_way, n_blk_way;
    function automatic logic is_blkop(logic [5:0] op);
