@@ -45,6 +45,16 @@ module rf4r2w(clk, reset,
    `RF_RAM_STYLE logic [WIDTH-1:0] 	    r_ram_alu[HALF-1:0];
    `RF_RAM_STYLE logic [WIDTH-1:0] 	    r_ram_mem[HALF-1:0];
 
+`ifdef FPGA
+   /* the FPGA read path below has no rdptr==0 mux: phys reg 0 ($0) reads 0 only
+    * because the RAM powers up 0.  Say so, so the bitstream INIT and a 4-state
+    * simulator (XSIM: $0 read as X) agree. */
+   initial
+     begin
+	r_ram_alu[0] = 'd0;
+     end // initial
+`endif
+
    always_ff@(posedge clk)
      begin
 `ifdef VERILATOR

@@ -224,14 +224,14 @@ module l1i(clk,
    logic 				  t_bpu_alloc;
    /* per-slot predicted direction: the bimodal/gshare counter MSBs, with the tagged
     * table's slot overridden on a hit */
-   logic [3:0] 				  t_pred_vec;
+   wire  [3:0] 				  w_pred_vec;
    /* tagged table entry: [16] valid, [15:7] tag, [6:5] slot, [4:2] 3b ctr, [1:0] useful */
    localparam T1_W = 1 + `TAGE_TAG_W + 2 + 3 + 2;
    localparam N_T1 = 1 << `LG_TAGE_SZ;
    logic [`LG_TAGE_SZ-1:0] 		  t_t1_n_idx, r_t1_idx;
    logic [`TAGE_TAG_W-1:0] 		  t_t1_n_tag, r_t1_tag;
    logic [T1_W-1:0] 			  r_t1_out;
-   logic 				  t_t1_hit;
+   wire  				  w_t1_hit;
    /* per fetch group, in the front end */
    logic [`LG_TAGE_SZ-1:0] 		  r_bpu_t1_idx[N_BPU_TBL-1:0];
    logic [`TAGE_TAG_W-1:0] 		  r_bpu_t1_tag[N_BPU_TBL-1:0];
@@ -250,7 +250,7 @@ module l1i(clk,
    logic [`LG_TAGE_SZ-1:0] 		  t_t2_n_idx, r_t2_idx;
    logic [`TAGE_TAG_W-1:0] 		  t_t2_n_tag, r_t2_tag;
    logic [T1_W-1:0] 			  r_t2_out;
-   logic 				  t_t2_hit;
+   wire  				  w_t2_hit;
    logic [`LG_TAGE_SZ-1:0] 		  r_bpu_t2_idx[N_BPU_TBL-1:0];
    logic [`TAGE_TAG_W-1:0] 		  r_bpu_t2_tag[N_BPU_TBL-1:0];
    logic 				  r_bpu_t2_hit[N_BPU_TBL-1:0];
@@ -894,22 +894,22 @@ endfunction
 
 	/* the 2-bit counter for the instruction actually being fetched */
 	/* only the MSB (the direction) is consumed; the LSB stays the bimodal's */
-	t_pht_out = (t_insn_idx == 2'd0) ? {t_pred_vec[0], r_pht_out_vec[0]} :
-		    (t_insn_idx == 2'd1) ? {t_pred_vec[1], r_pht_out_vec[2]} :
-		    (t_insn_idx == 2'd2) ? {t_pred_vec[2], r_pht_out_vec[4]} :
-		    {t_pred_vec[3], r_pht_out_vec[6]};
+	t_pht_out = (t_insn_idx == 2'd0) ? {w_pred_vec[0], r_pht_out_vec[0]} :
+		    (t_insn_idx == 2'd1) ? {w_pred_vec[1], r_pht_out_vec[2]} :
+		    (t_insn_idx == 2'd2) ? {w_pred_vec[2], r_pht_out_vec[4]} :
+		    {w_pred_vec[3], r_pht_out_vec[6]};
 
 	/* Predicted-TAKEN per slot: a conditional branch (pd==1) predicted not-taken
 	 * does NOT end the fetch group, and neither does a non-branch.  This is the
 	 * whole point -- the old marker used (pd != 0), so ~7-8% of instructions
 	 * (not-taken conditional branches) truncated a group for no reason. */
-	t_tcb0 = ~((((select_pd(t_jump_out, 'd0) == 4'd1) & ~t_pred_vec[0]) |
+	t_tcb0 = ~((((select_pd(t_jump_out, 'd0) == 4'd1) & ~w_pred_vec[0]) |
 		    (select_pd(t_jump_out, 'd0) == 4'd0)));
-	t_tcb1 = ~((((select_pd(t_jump_out, 'd1) == 4'd1) & ~t_pred_vec[1]) |
+	t_tcb1 = ~((((select_pd(t_jump_out, 'd1) == 4'd1) & ~w_pred_vec[1]) |
 		    (select_pd(t_jump_out, 'd1) == 4'd0)));
-	t_tcb2 = ~((((select_pd(t_jump_out, 'd2) == 4'd1) & ~t_pred_vec[2]) |
+	t_tcb2 = ~((((select_pd(t_jump_out, 'd2) == 4'd1) & ~w_pred_vec[2]) |
 		    (select_pd(t_jump_out, 'd2) == 4'd0)));
-	t_tcb3 = ~((((select_pd(t_jump_out, 'd3) == 4'd1) & ~t_pred_vec[3]) |
+	t_tcb3 = ~((((select_pd(t_jump_out, 'd3) == 4'd1) & ~w_pred_vec[3]) |
 		    (select_pd(t_jump_out, 'd3) == 4'd0)));
 
 	t_spec_branch_marker = ({1'b1, t_tcb3, t_tcb2, t_tcb1, t_tcb0} >> t_insn_idx);
@@ -1472,9 +1472,26 @@ endfunction
    
    compute_pht_idx cpi0 (.pc(n_cache_pc), .idx(n_pht_idx));
 
+   /* the prediction reads only flops.  wires, not an always_comb: an event-driven sim
+    * (XSIM) ping-ponged a shared always_comb with the fetch block that reads it.
+    * the longest matching history (t2) wins its slot, then t1, then the PHT */
+   assign w_t1_hit = r_t1_out[16] && (r_t1_out[15:7] == r_t1_tag);
+   assign w_t2_hit = r_t2_out[16] && (r_t2_out[15:7] == r_t2_tag);
+   assign w_pred_vec[0] = (w_t2_hit && (r_t2_out[6:5] == 2'd0)) ? r_t2_out[4] :
+			  (w_t1_hit && (r_t1_out[6:5] == 2'd0)) ? r_t1_out[4] :
+			  r_pht_out_vec[1];
+   assign w_pred_vec[1] = (w_t2_hit && (r_t2_out[6:5] == 2'd1)) ? r_t2_out[4] :
+			  (w_t1_hit && (r_t1_out[6:5] == 2'd1)) ? r_t1_out[4] :
+			  r_pht_out_vec[3];
+   assign w_pred_vec[2] = (w_t2_hit && (r_t2_out[6:5] == 2'd2)) ? r_t2_out[4] :
+			  (w_t1_hit && (r_t1_out[6:5] == 2'd2)) ? r_t1_out[4] :
+			  r_pht_out_vec[5];
+   assign w_pred_vec[3] = (w_t2_hit && (r_t2_out[6:5] == 2'd3)) ? r_t2_out[4] :
+			  (w_t1_hit && (r_t1_out[6:5] == 2'd3)) ? r_t1_out[4] :
+			  r_pht_out_vec[7];
+
    always_comb
      begin
-	t_pred_vec = {r_pht_out_vec[7], r_pht_out_vec[5], r_pht_out_vec[3], r_pht_out_vec[1]};
 	/* tagged table: index/tag from the same pc + history the PHT index uses, so the
 	 * registered read lines up with r_cache_pc.  Fold is written for 16b history,
 	 * 10b index, 9b tag. */
@@ -1491,17 +1508,6 @@ endfunction
 	t_t2_n_tag = n_cache_pc[`LG_TAGE_SZ+`TAGE_TAG_W+3:`LG_TAGE_SZ+4] ^ r_spec_gbl_hist[47:39] ^
 		     r_spec_gbl_hist[38:30] ^ r_spec_gbl_hist[29:21] ^ r_spec_gbl_hist[20:12] ^
 		     r_spec_gbl_hist[11:3] ^ {r_spec_gbl_hist[2:0], 6'd0};
-	t_t1_hit = r_t1_out[16] && (r_t1_out[15:7] == r_t1_tag);
-	t_t2_hit = r_t2_out[16] && (r_t2_out[15:7] == r_t2_tag);
-	if(t_t1_hit)
-	  begin
-	     t_pred_vec[r_t1_out[6:5]] = r_t1_out[4];
-	  end
-	/* longest matching history wins its slot */
-	if(t_t2_hit)
-	  begin
-	     t_pred_vec[r_t2_out[6:5]] = r_t2_out[4];
-	  end
      end
 
    
@@ -1701,11 +1707,11 @@ endfunction
 	     r_bpu_itt_ent[r_bpu_idx] <= r_itt_out;
 	     r_bpu_t1_idx[r_bpu_idx] <= r_t1_idx;
 	     r_bpu_t1_tag[r_bpu_idx] <= r_t1_tag;
-	     r_bpu_t1_hit[r_bpu_idx] <= t_t1_hit;
+	     r_bpu_t1_hit[r_bpu_idx] <= w_t1_hit;
 	     r_bpu_t1_ent[r_bpu_idx] <= r_t1_out;
 	     r_bpu_t2_idx[r_bpu_idx] <= r_t2_idx;
 	     r_bpu_t2_tag[r_bpu_idx] <= r_t2_tag;
-	     r_bpu_t2_hit[r_bpu_idx] <= t_t2_hit;
+	     r_bpu_t2_hit[r_bpu_idx] <= w_t2_hit;
 	     r_bpu_t2_ent[r_bpu_idx] <= r_t2_out;
 	  end
      end
