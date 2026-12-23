@@ -3460,7 +3460,7 @@ module core(clk,
 	/* FCR source overloads the hilo_src field (mutually exclusive with hilo_src_valid) */
 	else if(t_uop.fcr_src_valid)
 	  begin
-	     t_alloc_uop.hilo_src = r_fcr_alloc_rat;
+	     t_alloc_uop.hilo_src = fcr_to_hilo(r_fcr_alloc_rat);
 	  end
 
 	//2nd uop begins here
@@ -3496,8 +3496,8 @@ module core(clk,
 	/* FCR source for slot 1, with bypass from a slot-0 FCR dst */
 	else if(t_uop2.fcr_src_valid)
 	  begin
-	     t_alloc_uop2.hilo_src = t_uop.fcr_dst_valid ? n_fcr_prf_entry :
-				     r_fcr_alloc_rat;
+	     t_alloc_uop2.hilo_src = fcr_to_hilo(t_uop.fcr_dst_valid ? n_fcr_prf_entry :
+						 r_fcr_alloc_rat);
 	  end
 	
 
@@ -3516,7 +3516,7 @@ module core(clk,
 	     else if(t_uop.fcr_dst_valid)
 	       begin
 		  n_fcr_alloc_rat = n_fcr_prf_entry;
-		  t_alloc_uop.hilo_dst = n_fcr_prf_entry;
+		  t_alloc_uop.hilo_dst = fcr_to_hilo(n_fcr_prf_entry);
 	       end
 	     else if(t_uop.fp_dst_valid)
 	       begin

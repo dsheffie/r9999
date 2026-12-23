@@ -1349,7 +1349,7 @@ module exec(clk,
 						       );
 	/* FCR source (BC1x): wakes on the fpu compare writing the same FCR phys reg */
 	t_alu_alloc_fcr_match = uq.fcr_src_valid &&
-				(w_fpu_fcr_valid & (w_fpu_fcr_ptr == uq.hilo_src));
+				(w_fpu_fcr_valid & (w_fpu_fcr_ptr == hilo_to_fcr(uq.hilo_src)));
 
 	t_alu_alloc2_srcA_match = uq2.srcA_valid && (
 						     (w_mem_rsp_int_valid & (mem_rsp_dst_ptr == uq2.srcA)) ||
@@ -1367,7 +1367,7 @@ module exec(clk,
 							 (r_start_int && t_wr_hilo && (int_uop.hilo_dst == uq2.hilo_src))
 							 );
 	t_alu_alloc2_fcr_match = uq2.fcr_src_valid &&
-				 (w_fpu_fcr_valid & (w_fpu_fcr_ptr == uq2.hilo_src));
+				 (w_fpu_fcr_valid & (w_fpu_fcr_ptr == hilo_to_fcr(uq2.hilo_src)));
 `ifdef ENABLE_MIPS4
 	t_alu_alloc_srcC_match = uq.srcC_valid && (
 						   (w_mem_rsp_int_valid & (mem_rsp_dst_ptr == uq.srcC)) ||
@@ -1448,7 +1448,7 @@ module exec(clk,
 									     (r_start_int && t_wr_hilo && (int_uop.hilo_dst == r_alu_sched_uops[i].hilo_src))
 									     );
 		t_alu_fcr_match[i] = r_alu_sched_uops[i].fcr_src_valid &&
-				     (w_fpu_fcr_valid & (w_fpu_fcr_ptr == r_alu_sched_uops[i].hilo_src));
+				     (w_fpu_fcr_valid & (w_fpu_fcr_ptr == hilo_to_fcr(r_alu_sched_uops[i].hilo_src)));
 `ifdef ENABLE_MIPS4
 		t_alu_srcC_match[i] = r_alu_sched_uops[i].srcC_valid && (
 									 (w_mem_rsp_int_valid & (mem_rsp_dst_ptr == r_alu_sched_uops[i].srcC)) ||
@@ -1505,14 +1505,14 @@ module exec(clk,
 			  r_alu_srcA_rdy[i] <= uq.srcA_valid ? (!r_prf_inflight[uq.srcA] | t_alu_alloc_srcA_match) : 1'b1;
 			  r_alu_srcB_rdy[i] <= uq.srcB_valid ? (!r_prf_inflight[uq.srcB] | t_alu_alloc_srcB_match) : 1'b1;
 			  r_alu_hilo_rdy[i] <= uq.hilo_src_valid ? (!r_hilo_inflight[uq.hilo_src] | t_alu_alloc_hilo_match) : 1'b1;
-			  r_alu_fcr_rdy[i] <= uq.fcr_src_valid ? (!r_fcr_prf_inflight[uq.hilo_src] | t_alu_alloc_fcr_match) : 1'b1;
+			  r_alu_fcr_rdy[i] <= uq.fcr_src_valid ? (!r_fcr_prf_inflight[hilo_to_fcr(uq.hilo_src)] | t_alu_alloc_fcr_match) : 1'b1;
 		       end
 		     else if(t_alu_alloc2_entry[i])
 		       begin
 			  r_alu_srcA_rdy[i] <= uq2.srcA_valid ? (!r_prf_inflight[uq2.srcA] | t_alu_alloc2_srcA_match) : 1'b1;
 			  r_alu_srcB_rdy[i] <= uq2.srcB_valid ? (!r_prf_inflight[uq2.srcB] | t_alu_alloc2_srcB_match) : 1'b1;
 			  r_alu_hilo_rdy[i] <= uq2.hilo_src_valid ? (!r_hilo_inflight[uq2.hilo_src] | t_alu_alloc2_hilo_match) : 1'b1;
-			  r_alu_fcr_rdy[i] <= uq2.fcr_src_valid ? (!r_fcr_prf_inflight[uq2.hilo_src] | t_alu_alloc2_fcr_match) : 1'b1;
+			  r_alu_fcr_rdy[i] <= uq2.fcr_src_valid ? (!r_fcr_prf_inflight[hilo_to_fcr(uq2.hilo_src)] | t_alu_alloc2_fcr_match) : 1'b1;
 		       end
 		     else if(t_alu_select_entry[i])
 		       begin
@@ -1586,7 +1586,7 @@ module exec(clk,
 		      (uq.srcA_valid ? (!r_prf_inflight[uq.srcA] | t_alu_alloc_srcA_match) : 1'b1) &&
 		      (uq.srcB_valid ? (!r_prf_inflight[uq.srcB] | t_alu_alloc_srcB_match) : 1'b1) &&
 		      (uq.hilo_src_valid ? (!r_hilo_inflight[uq.hilo_src] | t_alu_alloc_hilo_match) : 1'b1) &&
-		      (uq.fcr_src_valid ? (!r_fcr_prf_inflight[uq.hilo_src] | t_alu_alloc_fcr_match) : 1'b1)
+		      (uq.fcr_src_valid ? (!r_fcr_prf_inflight[hilo_to_fcr(uq.hilo_src)] | t_alu_alloc_fcr_match) : 1'b1)
 `ifdef ENABLE_MIPS4
 		      && (uq.srcC_valid ? (!r_prf_inflight[uq.srcC] | t_alu_alloc_srcC_match) : 1'b1)
 `endif
@@ -2696,7 +2696,7 @@ module exec(clk,
      begin
 	t_fpu_srcA_rdy = fp_uq.fp_srcA_valid ? !r_fp_prf_inflight[fp_uq.srcA] : 1'b1;
 	t_fpu_srcB_rdy = fp_uq.fp_srcB_valid ? !r_fp_prf_inflight[fp_uq.srcB] : 1'b1;
-	t_fpu_fcr_rdy  = fp_uq.fcr_src_valid ? !r_fcr_prf_inflight[fp_uq.hilo_src] : 1'b1;
+	t_fpu_fcr_rdy  = fp_uq.fcr_src_valid ? !r_fcr_prf_inflight[hilo_to_fcr(fp_uq.hilo_src)] : 1'b1;
 	t_fpu_srcs_rdy = t_fpu_srcA_rdy && t_fpu_srcB_rdy && t_fpu_fcr_rdy;
 `ifdef ENABLE_MIPS4
 	/* madd's fr */
@@ -2829,7 +2829,7 @@ module exec(clk,
    always_ff@(posedge clk)
      begin
 	r_fp_iss_uop <= fp_uq;
-	r_fp_iss_fcr <= r_fcr_prf[fp_uq.hilo_src];
+	r_fp_iss_fcr <= r_fcr_prf[hilo_to_fcr(fp_uq.hilo_src)];
      end
 `ifdef ENABLE_MIPS4
    /* movz/movn.fmt condition: rt's zero flag, read with the FCC at issue */
@@ -2867,7 +2867,7 @@ module exec(clk,
 	.rm(r_fcsr[1:0]),   /* FCSR.RM; CTC1 serializes so this is stable per FP op */
 	.rob_ptr_in(r_fp_iss_uop.rob_ptr),
 	.dst_ptr_in(r_fp_iss_uop.dst),
-	.fcr_ptr_in(r_fp_iss_uop.hilo_dst),
+	.fcr_ptr_in(hilo_to_fcr(r_fp_iss_uop.hilo_dst)),
 	.fcr_sel(r_fp_iss_uop.imm[2:0]),
 	.cmp_cond(r_fp_iss_uop.imm[6:3]),   /* C.cond predicate */
 	.val(w_fpu_result_valid),
@@ -2944,16 +2944,16 @@ module exec(clk,
      begin
 	n_fcr_prf_inflight = r_fcr_prf_inflight;
 	if(uq_push && uq_uop.fcr_dst_valid)
-	  n_fcr_prf_inflight[uq_uop.hilo_dst] = 1'b1;
+	  n_fcr_prf_inflight[hilo_to_fcr(uq_uop.hilo_dst)] = 1'b1;
 	if(uq_push_two && uq_uop_two.fcr_dst_valid)
-	  n_fcr_prf_inflight[uq_uop_two.hilo_dst] = 1'b1;
+	  n_fcr_prf_inflight[hilo_to_fcr(uq_uop_two.hilo_dst)] = 1'b1;
 	if(w_fpu_fcr_valid)
 	  n_fcr_prf_inflight[w_fpu_fcr_ptr] = 1'b0;
 	/* CTC1 produces an FCR value from the INT pipe and must clear its own
 	 * inflight bit, or every later FCR reader waits for an FP completion
 	 * that never comes. */
 	if(r_start_int & t_wr_fcsr)
-	  n_fcr_prf_inflight[int_uop.hilo_dst] = 1'b0;
+	  n_fcr_prf_inflight[hilo_to_fcr(int_uop.hilo_dst)] = 1'b0;
      end
    always_ff@(posedge clk)
      begin
@@ -2981,7 +2981,7 @@ module exec(clk,
 	else if(w_fpu_fcr_valid)
 	  r_fcr_prf[w_fpu_fcr_ptr] <= w_fpu_result[7:0];
 	else if(r_start_int & t_wr_fcsr)
-	  r_fcr_prf[int_uop.hilo_dst] <= {t_srcA[31:25], t_srcA[23]};
+	  r_fcr_prf[hilo_to_fcr(int_uop.hilo_dst)] <= {t_srcA[31:25], t_srcA[23]};
      end
 
    // ---- FP completion -> ROB port 2 ----
@@ -3540,7 +3540,7 @@ module exec(clk,
 	  MOVCI:
 	    begin
 	       /* movt (imm[0]=1) / movf (imm[0]=0): the FCC bit BC1x reads */
-	       t_result = (r_fcr_prf[int_uop.hilo_src][int_uop.srcC[2:0]] == int_uop.imm[0]) ? t_srcA : t_srcB;
+	       t_result = (r_fcr_prf[hilo_to_fcr(int_uop.hilo_src)][int_uop.srcC[2:0]] == int_uop.imm[0]) ? t_srcA : t_srcB;
 	       t_wr_int_prf = 1'b1;
 	       t_alu_valid = 1'b1;
 	    end // case: MOVCI
@@ -3642,28 +3642,28 @@ module exec(clk,
 	    end // case: BRA
 	  BC1T:
 	    begin
-	       t_take_br = r_fcr_prf[int_uop.hilo_src][int_uop.srcC[2:0]];
+	       t_take_br = r_fcr_prf[hilo_to_fcr(int_uop.hilo_src)][int_uop.srcC[2:0]];
 	       t_mispred_br = int_uop.br_pred != t_take_br;
 	       t_pc = t_take_br ? (t_pc4 + {t_simm[`M_WIDTH-3:0], 2'd0}) : t_pc8;
 	       t_alu_valid = 1'b1;
 	    end
 	  BC1F:
 	    begin
-	       t_take_br = ~r_fcr_prf[int_uop.hilo_src][int_uop.srcC[2:0]];
+	       t_take_br = ~r_fcr_prf[hilo_to_fcr(int_uop.hilo_src)][int_uop.srcC[2:0]];
 	       t_mispred_br = int_uop.br_pred != t_take_br;
 	       t_pc = t_take_br ? (t_pc4 + {t_simm[`M_WIDTH-3:0], 2'd0}) : t_pc8;
 	       t_alu_valid = 1'b1;
 	    end
 	  BC1TL:
 	    begin
-	       t_take_br = r_fcr_prf[int_uop.hilo_src][int_uop.srcC[2:0]];
+	       t_take_br = r_fcr_prf[hilo_to_fcr(int_uop.hilo_src)][int_uop.srcC[2:0]];
 	       t_mispred_br = int_uop.br_pred != t_take_br || !t_take_br;
 	       t_pc = t_take_br ? (t_pc4 + {t_simm[`M_WIDTH-3:0], 2'd0}) : t_pc8;
 	       t_alu_valid = 1'b1;
 	    end
 	  BC1FL:
 	    begin
-	       t_take_br = ~r_fcr_prf[int_uop.hilo_src][int_uop.srcC[2:0]];
+	       t_take_br = ~r_fcr_prf[hilo_to_fcr(int_uop.hilo_src)][int_uop.srcC[2:0]];
 	       t_mispred_br = int_uop.br_pred != t_take_br || !t_take_br;
 	       t_pc = t_take_br ? (t_pc4 + {t_simm[`M_WIDTH-3:0], 2'd0}) : t_pc8;
 	       t_alu_valid = 1'b1;
@@ -3920,7 +3920,7 @@ module exec(clk,
 	       /* fs in srcA[4:0]: FCR0=FIR (read-only R4000 id), FCR31=FCSR */
 	       t_result = (int_uop.srcA[4:0] == 5'd0) ?
 			  sign_extend32(`FIR_VALUE) : /* FIR (machine.vh) */
-			  sign_extend32(r_fcsr | fcc_expand(r_fcr_prf[int_uop.hilo_src]));
+			  sign_extend32(r_fcsr | fcc_expand(r_fcr_prf[hilo_to_fcr(int_uop.hilo_src)]));
 	       t_alu_valid = 1'b1;
 	       t_wr_int_prf = 1'b1;
 	    end
@@ -6410,5 +6410,16 @@ module exec(clk,
 	       $display("[STALEEXEC] cyc=%0d MEM rsp rob=%0d ep=%0d cur=%0d dst_valid=%b", r_cycle, mem_rsp_rob_ptr, r_dbg_ep[mem_rsp_rob_ptr], clear_cnt, mem_rsp_dst_valid);
 	  end
      end
+`endif
+`ifdef VERILATOR
+   /* the FCR pointer rides in the hilo_src/hilo_dst field (fcr_to_hilo, uop.vh) */
+   initial
+     begin
+	if(`LG_FCR_PRF_ENTRIES > `LG_HILO_PRF_ENTRIES)
+	  begin
+	     $display("LG_FCR_PRF_ENTRIES (%0d) > LG_HILO_PRF_ENTRIES (%0d): the FCR pointer does not fit the hilo field", `LG_FCR_PRF_ENTRIES, `LG_HILO_PRF_ENTRIES);
+	     $finish;
+	  end
+     end // initial
 `endif
 endmodule

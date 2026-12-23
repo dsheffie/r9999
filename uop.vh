@@ -340,6 +340,21 @@ function logic is_mult(opcode_t op);
    return x;
 endfunction // is_mult
 
+/* The FCR phys-reg pointer rides in the uop's hilo_src/hilo_dst field (an FCR
+ * op has no HI/LO operand).  That field is LG_HILO_PRF_ENTRIES wide, at least
+ * LG_FCR_PRF_ENTRIES (checked in exec.sv); the pointer goes in zero-extended
+ * and comes out as its low LG_FCR_PRF_ENTRIES bits. */
+function logic [`LG_HILO_PRF_ENTRIES-1:0] fcr_to_hilo(logic [`LG_FCR_PRF_ENTRIES-1:0] p);
+   logic [`LG_HILO_PRF_ENTRIES-1:0] x;
+   x = 'd0;
+   x[`LG_FCR_PRF_ENTRIES-1:0] = p;
+   return x;
+endfunction // fcr_to_hilo
+
+function logic [`LG_FCR_PRF_ENTRIES-1:0] hilo_to_fcr(logic [`LG_HILO_PRF_ENTRIES-1:0] h);
+   return h[`LG_FCR_PRF_ENTRIES-1:0];
+endfunction // hilo_to_fcr
+
 /* SECOND_EXEC_PORT: ops the cheap ALU executes -- single-cycle integer results with
  * no branch/jump, overflow trap, HI/LO, FCR or CP0 side.  Must match the ALU2 case
  * in exec.sv arm for arm. */
