@@ -41,6 +41,46 @@ arcs_kentry_slot:                   /* 0xBFC00008: driver patches kernel e_entry
     .word   ARCS_KENTRY
 
 _start:
+    /* (-2) zero the GPRs and HI/LO: they power up undefined (R4000/R10000), and the
+     * kernel saves callee-saved regs (start_kernel's prologue) before writing them.
+     * Verilator seeds 0 and the FPGA RF BRAM powers up 0, so only a 4-state sim (XSIM)
+     * or a non-power-up-0 target sees the difference. */
+    .set    push
+    .set    noat
+    move    $1, $zero
+    move    $2, $zero
+    move    $3, $zero
+    move    $4, $zero
+    move    $5, $zero
+    move    $6, $zero
+    move    $7, $zero
+    move    $8, $zero
+    move    $9, $zero
+    move    $10, $zero
+    move    $11, $zero
+    move    $12, $zero
+    move    $13, $zero
+    move    $14, $zero
+    move    $15, $zero
+    move    $16, $zero
+    move    $17, $zero
+    move    $18, $zero
+    move    $19, $zero
+    move    $20, $zero
+    move    $21, $zero
+    move    $22, $zero
+    move    $23, $zero
+    move    $24, $zero
+    move    $25, $zero
+    move    $26, $zero
+    move    $27, $zero
+    move    $28, $zero
+    move    $29, $zero
+    move    $30, $zero
+    move    $31, $zero
+    .set    pop
+    mthi    $zero
+    mtlo    $zero
     /* (-1) MC MEMCFG0 = 256 MB (2x128MB banks) so IRIX hinv sees full RAM.
      * MC base 0x1fa00000 + MEMCFG0 offset 0xc4 = kseg1 0xbfa000c4.  Must run before
      * the C stack, which lives in RAM this enables. */
