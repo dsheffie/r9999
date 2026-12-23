@@ -3108,6 +3108,7 @@ endfunction
 	  INIT_CACHE:
 	    begin
 	       t_cache_idx = r_cache_idx + 'd1;
+	       t_mark_invalid = 1'b1;   /* every set, the last one included (as rv64core nu_l1d) */
 	       if(r_cache_idx == (L1D_NUM_SETS-1))
 		 begin
 		    //$display("flush done at cycle %d", r_cycle);
@@ -3116,7 +3117,6 @@ endfunction
 		 end
 	       else
 		 begin
-		    t_mark_invalid = 1'b1;
 		    t_cache_idx = r_cache_idx + 'd1;		    
 		 end
 	    end

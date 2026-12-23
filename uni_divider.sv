@@ -223,6 +223,9 @@ module uni_divider(clk,
    /* The front end sees the incoming op, except in FP_RSQRT2, where it sees the
     * divide pass of an rsqrt: 1.0 / the root just rounded into r_fp_y.  recip needs
     * nothing here -- exec.sv hands it in as a divide of 1.0 by fs. */
+   logic [63:0] r_fp_y;   /* declared ahead of its MIPS IV use below (strict tools) */
+   logic        r_fp_denorm;
+   logic [4:0] 	r_fp_fflags;
 `ifdef ENABLE_MIPS4
    wire        w_rs2 = (r_state == FP_RSQRT2);
    wire        w_rs2_dbl = r_fmt;
@@ -650,9 +653,6 @@ module uni_divider(clk,
    wire        w_f_inexact = w_arith & (w_inexact | w_overflow);
    wire [4:0]  w_fflags = {r_inv, r_dz, w_arith & w_overflow, w_arith & w_underflow, w_f_inexact};
 
-   logic [63:0] r_fp_y;
-   logic [4:0] 	r_fp_fflags;
-   logic 	r_fp_denorm;
    always_ff@(posedge clk)
      begin
 	if(r_state == FP_ROUND)

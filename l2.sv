@@ -1122,6 +1122,8 @@ module l2(clk,
 	case(r_state)
 	  INITIALIZE:
 	    begin
+	       /* the RAMs write t_idx = r_idx + 1, so set 0 is written on the LAST step, when
+		* the LG_L2_LINES-bit index wraps: that wrap is what covers it */
 	       t_valid = 1'b0;
 	       t_dirty = 1'b0;
 	       
