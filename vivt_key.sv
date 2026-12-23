@@ -73,6 +73,12 @@ module vivt_key(clk,
    /* distributed RAM: no reset.  An entry's epoch starts anywhere (every key-valid bit is
     * clear at reset); r_has gates the lastv compare until the first valid write. */
    logic [EP_BITS-1:0] r_epoch[N-1:0];
+   /* ...but zero it once after reset anyway, an entry a cycle while the caches run their
+    * reset sweep: any start value is correct on the FPGA, while a 4-state sim (XSIM) would
+    * keep X + 1 = X forever and every fast-hit compare would be X */
+   localparam LG_N = $clog2(N);
+   logic r_ep_clr;
+   logic [LG_N-1:0] r_ep_clr_idx;
    xl_t r_lastv[N-1:0];
    logic [N-1:0] r_has;
    logic [7:0] r_asid;
@@ -112,6 +118,24 @@ module vivt_key(clk,
 	  begin
 	     r_epoch[tlb_entry_in.entry] <= t_next_ep;
 	     r_lastv[tlb_entry_in.entry] <= t_xl;
+	  end
+	else if(r_ep_clr)
+	  begin
+	     r_epoch[r_ep_clr_idx] <= 'd0;
+	  end
+     end // always_ff
+
+   always_ff@(posedge clk)
+     begin
+	if(reset)
+	  begin
+	     r_ep_clr <= 1'b1;
+	     r_ep_clr_idx <= 'd0;
+	  end
+	else if(r_ep_clr)
+	  begin
+	     r_ep_clr <= (r_ep_clr_idx != LG_N'(N - 1));
+	     r_ep_clr_idx <= r_ep_clr_idx + 'd1;
 	  end
      end // always_ff
 
