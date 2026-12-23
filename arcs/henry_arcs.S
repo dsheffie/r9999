@@ -41,6 +41,55 @@ arcs_kentry_slot:                   /* 0xBFC00008: driver patches kernel e_entry
     .word   ARCS_KENTRY
 
 _start:
+    /* (-3) zero the FPRs (all 64 bits: FR=1) and the FCSR (rounding mode, enables and
+     * the compare condition codes), with CU1 set just for this; Status is restored. */
+    mfc0    $t0, $12
+    lui     $t1, 0x2400             /* Status.CU1 (bit 29) | Status.FR (bit 26) */
+    or      $t1, $t0, $t1
+    mtc0    $t1, $12
+    nop                             /* CP0 hazard: Status before the first CP1 op */
+    nop
+    nop
+    nop
+    .set    push
+    .set    fp=64                   /* FR=1 here: the odd FPRs are real 64-bit regs */
+    dmtc1   $zero, $f0
+    dmtc1   $zero, $f1
+    dmtc1   $zero, $f2
+    dmtc1   $zero, $f3
+    dmtc1   $zero, $f4
+    dmtc1   $zero, $f5
+    dmtc1   $zero, $f6
+    dmtc1   $zero, $f7
+    dmtc1   $zero, $f8
+    dmtc1   $zero, $f9
+    dmtc1   $zero, $f10
+    dmtc1   $zero, $f11
+    dmtc1   $zero, $f12
+    dmtc1   $zero, $f13
+    dmtc1   $zero, $f14
+    dmtc1   $zero, $f15
+    dmtc1   $zero, $f16
+    dmtc1   $zero, $f17
+    dmtc1   $zero, $f18
+    dmtc1   $zero, $f19
+    dmtc1   $zero, $f20
+    dmtc1   $zero, $f21
+    dmtc1   $zero, $f22
+    dmtc1   $zero, $f23
+    dmtc1   $zero, $f24
+    dmtc1   $zero, $f25
+    dmtc1   $zero, $f26
+    dmtc1   $zero, $f27
+    dmtc1   $zero, $f28
+    dmtc1   $zero, $f29
+    dmtc1   $zero, $f30
+    dmtc1   $zero, $f31
+    .set    pop
+    ctc1    $zero, $31
+    mtc0    $t0, $12
+    nop
+    nop
     /* (-2) zero the GPRs and HI/LO: they power up undefined (R4000/R10000), and the
      * kernel saves callee-saved regs (start_kernel's prologue) before writing them.
      * Verilator seeds 0 and the FPGA RF BRAM powers up 0, so only a 4-state sim (XSIM)
