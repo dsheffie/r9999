@@ -567,6 +567,8 @@ endfunction
    /* always park: a stalled pass re-injects no earlier than the next cycle, so the
     * hold mux and the accept below see only the r_park flop */
    wire        w_p2_hold = r_park;
+`else
+   wire        w_p2_hold = 1'b0;   /* no stage B: port 2 never holds a request */
 `endif
 
       

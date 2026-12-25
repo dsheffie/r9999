@@ -21,10 +21,26 @@
 `define ENABLE_TRACE_BUFFER 1
 `endif
 
+/* HENRY_DEBUG: the on-silicon debug/perf infra (off by default -- it pushes a 100 MHz
+ * Ultra96 build past what routes).  Here it turns on HW_TOPDOWN and the watchpoint;
+ * henry's S00 wrapper gates its perf counters and debug readbacks on the same name
+ * (gen_mipscore.sh: SV2V_DEFINES="HENRY_DEBUG"). */
+//`define HENRY_DEBUG 1
+
 /* HW_TOPDOWN: synthesizable top-down counters (core.sv), read one at a time through
  * core_l1d_l1i's pmu_sel / pmu_value (henry: AXI write 0x25 {high half, sel}, read 0x2C).
- * Comment out to remove them. */
+ * On in Verilator (top.cc --pmu) and with HENRY_DEBUG. */
+`ifdef VERILATOR
 `define HW_TOPDOWN 1
+`endif
+`ifdef HENRY_DEBUG
+`ifndef HW_TOPDOWN
+`define HW_TOPDOWN 1
+`endif
+`ifndef ENABLE_DEBUG_WATCHPOINT
+`define ENABLE_DEBUG_WATCHPOINT 1
+`endif
+`endif
 
 // On-silicon HW breakpoint/value-watchpoint in core.sv (freeze the pipe at an offending
 // instruction; read GPRs/DRAM coherently over AXI).  OFF by default -- uncomment to
@@ -58,16 +74,38 @@
 
 `define ENABLE_L1D_SKID 1
 
+/* FMAX: the high-clock configuration (AWS F2, 143+ MHz).  Turns on every knob below
+ * that trades a little IPC or area for cycle time; each can also be set on its own. */
+//`define FMAX 1
+
 /* VIVT L1D (vivt_key.sv, l1d.sv): virtually tagged lines bound to {JTLB index, epoch}.
  * Stage A = shadow only: the key state is kept and checked (sim) against the dtlb, the
  * dtlb still decides every access. */
-`define VIVT_L1D 1
+//`define VIVT_L1D 1
 /* Stage B: the VIVT result decides port 2; the dtlb moves a cycle later (r_req2) and a
  * VIVT miss replays.  Requires VIVT_L1D. */
-`define VIVT_L1D_FAST 1
+//`define VIVT_L1D_FAST 1
 /* VIVT L1I (l1i.sv): a mapped fetch hits on {VA tag, key}; the JTLB moves to the slow path
  * (WAIT_FOR_TLB) and the micro-ITLB goes away. */
+//`define VIVT_L1I 1
+/* FP_CVT_2STAGE (exec.sv, fpu_f2i/fpu_i2f STAGE=1): register the int<->float converts
+ * mid-path; convert, sign ops and FP cmov complete at pop+3 instead of pop+2. */
+//`define FP_CVT_2STAGE 1
+
+`ifdef FMAX
+`ifndef VIVT_L1D
+`define VIVT_L1D 1
+`endif
+`ifndef VIVT_L1D_FAST
+`define VIVT_L1D_FAST 1
+`endif
+`ifndef VIVT_L1I
 `define VIVT_L1I 1
+`endif
+`ifndef FP_CVT_2STAGE
+`define FP_CVT_2STAGE 1
+`endif
+`endif // FMAX
 
 /* Pipeline performance knobs (PERF_TOPDOWN.md has the measurements).  All off by
  * default; area/timing cost not yet characterized.
