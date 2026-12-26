@@ -343,8 +343,14 @@ module l1d(clk,
       t_m = b ? 16'h0001 :
 	    s ? 16'h0003 :
 	    w ? 16'h000f :
+`ifdef BIG_ENDIAN
 	    (r.op == MEM_SWL) ? {12'd0, swl} :
 	    (r.op == MEM_SWR) ? {12'd0, swr} :
+`else
+	    /* little-endian: SWL at offset k writes bytes 0..k, SWR writes k..3 (the BE tables swapped) */
+	    (r.op == MEM_SWL) ? {12'd0, swr} :
+	    (r.op == MEM_SWR) ? {12'd0, swl} :
+`endif
 	    16'hffff;
       
       m = t_m << ((lwl_lwr | swl_swr) ? {r.addr[3:2], 2'd0} : r.addr[3:0]);      
@@ -357,12 +363,24 @@ module l1d(clk,
     * happens to sit at that index -- so every byte under the mask reaches memory.
     * SDL/SDR must cover only their own bytes (big-endian: SDL k..7, SDR 0..k), or the
     * unrelated line's bytes land in memory (IRIX 5.3's bcopy/blkclr on kseg1 directory
-    * buffers: /tmp got the in-core superblock's bytes). */
+    * buffers: /tmp got the in-core superblock's bytes).  Little-endian swaps the two:
+    * SDL 0..k, SDR k..7. */
    function logic [15:0] unc_st_mask(mem_req_t r);
+`ifdef BIG_ENDIAN
       if(r.op == MEM_SDL)
 	return {8'd0, 8'hff << r.addr[2:0]} << {r.addr[DWORD_START], 3'b0};
       if(r.op == MEM_SDR)
 	return {8'd0, 8'hff >> (3'd7 - r.addr[2:0])} << {r.addr[DWORD_START], 3'b0};
+`else
+      if(r.op == MEM_SDL)
+	begin
+	   return {8'd0, 8'hff >> (3'd7 - r.addr[2:0])} << {r.addr[DWORD_START], 3'b0};
+	end
+      if(r.op == MEM_SDR)
+	begin
+	   return {8'd0, 8'hff << r.addr[2:0]} << {r.addr[DWORD_START], 3'b0};
+	end
+`endif
       return make_mask(r);
    endfunction
 
@@ -397,7 +415,11 @@ function logic [31:0] select_cl32(logic [L1D_CL_LEN_BITS-1:0] cl, logic[LG_WORDS
 endfunction
 
 function logic [63:0] bswap64(logic [63:0] x);
+`ifdef BIG_ENDIAN
    return {x[7:0],x[15:8],x[23:16],x[31:24],x[39:32],x[47:40],x[55:48],x[63:56]};
+`else
+   return x;
+`endif
 endfunction
 
 function logic [L1D_CL_LEN_BITS-1:0] merge_cl64(logic [L1D_CL_LEN_BITS-1:0] cl, logic [63:0] w64, logic [LG_DWORDS_PER_CL-1:0] pos);
@@ -2144,7 +2166,7 @@ endfunction
 	    end
 	  MEM_LWR:
 	    begin
-	       case(r_req2.addr[1:0])
+	       case(ua_off2(r_req2.addr[1:0]))
 		 2'd0:
 		   begin
 		      t_rsp_data2 = {{32{t_remapped_req2.data[31]}}, t_remapped_req2.data[31:8], t_bswap_w32_2[31:24]};
@@ -2166,7 +2188,7 @@ endfunction
 	    end
 	  MEM_LWL:
 	    begin
-	       case(r_req2.addr[1:0])
+	       case(ua_off2(r_req2.addr[1:0]))
 		 2'd0:
 		   begin
 		      t_rsp_data2 = {{32{t_bswap_w32_2[31]}}, t_bswap_w32_2};
@@ -2194,7 +2216,7 @@ endfunction
 	       begin
 		  logic [63:0] 		       t_dword;
 		  t_dword = bswap64(select_cl64(t_data2, r_req2.addr[DWORD_START]));
-		  case(r_req2.addr[2:0])
+		  case(ua_off3(r_req2.addr[2:0]))
 		    3'd0: t_rsp_data2 = t_dword;
 		    3'd1: t_rsp_data2 = {t_dword[55:0], t_remapped_req2.data[7:0]};
 		    3'd2: t_rsp_data2 = {t_dword[47:0], t_remapped_req2.data[15:0]};
@@ -2212,7 +2234,7 @@ endfunction
 	       begin
 		  logic [63:0] 		       t_dword;
 		  t_dword = bswap64(select_cl64(t_data2, r_req2.addr[DWORD_START]));
-		  case(r_req2.addr[2:0])
+		  case(ua_off3(r_req2.addr[2:0]))
 		    3'd0: t_rsp_data2 = {t_remapped_req2.data[63:8],  t_dword[63:56]};
 		    3'd1: t_rsp_data2 = {t_remapped_req2.data[63:16], t_dword[63:48]};
 		    3'd2: t_rsp_data2 = {t_remapped_req2.data[63:24], t_dword[63:40]};
@@ -2338,7 +2360,7 @@ endfunction
 	    end
 	  MEM_LWR:
 	    begin
-	       case(r_req.addr[1:0])
+	       case(ua_off2(r_req.addr[1:0]))
 		 2'd0:
 		   begin
 		      t_rsp_data = {{32{r_req.data[31]}}, r_req.data[31:8], t_bswap_w32[31:24]};
@@ -2360,7 +2382,7 @@ endfunction
 	    end
 	  MEM_LWL:
 	    begin
-	       case(r_req.addr[1:0])
+	       case(ua_off2(r_req.addr[1:0]))
 		 2'd0:
 		   begin
 		      t_rsp_data = {{32{t_bswap_w32[31]}}, t_bswap_w32};
@@ -2388,7 +2410,7 @@ endfunction
 	       begin
 		  logic [63:0] 		       t_dword;
 		  t_dword = bswap64(select_cl64(t_data, r_req.addr[DWORD_START]));
-		  case(r_req.addr[2:0])
+		  case(ua_off3(r_req.addr[2:0]))
 		    3'd0: t_rsp_data = t_dword;
 		    3'd1: t_rsp_data = {t_dword[55:0], r_req.data[7:0]};
 		    3'd2: t_rsp_data = {t_dword[47:0], r_req.data[15:0]};
@@ -2406,7 +2428,7 @@ endfunction
 	       begin
 		  logic [63:0] 		       t_dword;
 		  t_dword = bswap64(select_cl64(t_data, r_req.addr[DWORD_START]));
-		  case(r_req.addr[2:0])
+		  case(ua_off3(r_req.addr[2:0]))
 		    3'd0: t_rsp_data = {r_req.data[63:8],  t_dword[63:56]};
 		    3'd1: t_rsp_data = {r_req.data[63:16], t_dword[63:48]};
 		    3'd2: t_rsp_data = {r_req.data[63:24], t_dword[63:40]};
@@ -2427,7 +2449,7 @@ endfunction
 		  /* SDL: store rt's high bytes at positions [ma..7]; preserve mem [0..ma-1].
 		   * For ma=k: merged = {t_dword[63:64-k*8], data[63:k*8]}
 		   * (top k bytes from memory, bottom (8-k) bytes = data shifted right k bytes). */
-		  case(r_req.addr[2:0])
+		  case(ua_off3(r_req.addr[2:0]))
 		    3'd0: t_sdl_merged = r_req.data;
 		    3'd1: t_sdl_merged = {t_dword[63:56], r_req.data[63:8]};
 		    3'd2: t_sdl_merged = {t_dword[63:48], r_req.data[63:16]};
@@ -2447,7 +2469,7 @@ endfunction
 		  logic [63:0] 		       t_dword, t_sdr_merged;
 		  t_dword = bswap64(select_cl64(t_data, r_req.addr[DWORD_START]));
 		  /* SDR: store rt's low bytes at positions [0..ma]; preserve mem [ma+1..7] */
-		  case(r_req.addr[2:0])
+		  case(ua_off3(r_req.addr[2:0]))
 		    3'd0: t_sdr_merged = {r_req.data[7:0],  t_dword[55:0]};
 		    3'd1: t_sdr_merged = {r_req.data[15:0], t_dword[47:0]};
 		    3'd2: t_sdr_merged = {r_req.data[23:0], t_dword[39:0]};
@@ -2530,7 +2552,7 @@ endfunction
 	    end
 	  MEM_SWR:
 	    begin
-	       case(r_req.addr[1:0])
+	       case(ua_off2(r_req.addr[1:0]))
 		 2'd0:
 		   begin
 		      t_array_data = merge_cl32(t_data, bswap32({r_req.data[7:0], t_bswap_w32[23:0]}), r_req.addr[WORD_STOP-1:WORD_START]);
@@ -2552,7 +2574,7 @@ endfunction
 	    end
 	  MEM_SWL:
 	    begin
-	       case(r_req.addr[1:0])
+	       case(ua_off2(r_req.addr[1:0]))
 		 2'd0:
 		   begin
 		      t_array_data = merge_cl32(t_data, bswap32(r_req.data[31:0]), r_req.addr[WORD_STOP-1:WORD_START]);

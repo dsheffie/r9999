@@ -190,7 +190,10 @@
 
 `define LG_M_WIDTH 6
 
-`define BIG_ENDIAN 1
+/* MIPS_EL: little-endian build (Jazz / Windows NT); make EL=1 passes +define+MIPS_EL.  Default big-endian. */
+`ifndef MIPS_EL
+ `define BIG_ENDIAN 1
+`endif
 
 /* TINY_CORE: a deliberately small core (LSU 4, ALU scheduler 4, L1D 4KB, L1I 2x4KB,
  * L2 16KB; ROB stays 16) for fast synth/impl turnaround when core performance does not
@@ -554,11 +557,18 @@
  * Config claims. */
 `define PRID_VALUE  32'h00000925
 `define FIR_VALUE   32'h00000900
-`define CONFIG_VALUE 32'h6c00a002
+`define CONFIG_VALUE_BE 32'h6c00a002
 `else
 `define PRID_VALUE  `PRID_R4400
 `define FIR_VALUE   32'h00000500   /* imp 0x05 (R4000 FPU), rev 0 */
-`define CONFIG_VALUE 32'h0002e483  /* see exec.sv CP0 'd16 */
+`define CONFIG_VALUE_BE 32'h0002e483  /* see exec.sv CP0 'd16 */
+`endif
+
+/* Config.BE (bit 15) follows the build: 0 for a little-endian (MIPS_EL) core */
+`ifdef BIG_ENDIAN
+`define CONFIG_VALUE (`CONFIG_VALUE_BE)
+`else
+`define CONFIG_VALUE (`CONFIG_VALUE_BE & 32'hffff7fff)
 `endif
 
 `define LG_BTB_SZ 7
@@ -723,6 +733,25 @@ function logic sext16(logic [15:0] in);
    return in[7];
 `else
    return in[15];
+`endif
+endfunction
+
+/* Byte offset that selects an LWL/LWR/SWL/SWR (ua_off2) or LDL/LDR/SDL/SDR (ua_off3) merge arm.
+ * The arms are written for big-endian on the endian-corrected (bswap) value; little-endian
+ * LWL/LWR at byte offset k is big-endian LWL/LWR at 3-k (7-k for the doubleword ops). */
+function logic [1:0] ua_off2(logic [1:0] a);
+`ifdef BIG_ENDIAN
+   return a;
+`else
+   return ~a;
+`endif
+endfunction
+
+function logic [2:0] ua_off3(logic [2:0] a);
+`ifdef BIG_ENDIAN
+   return a;
+`else
+   return ~a;
 `endif
 endfunction
 

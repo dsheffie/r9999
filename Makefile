@@ -37,6 +37,11 @@ endif
 
 OPT = -O3 -g -std=c++14 #-fomit-frame-pointer
 CXXFLAGS = -std=c++11 -g  $(OPT) -I$(VERILATOR_INC) -I$(VERILATOR_DPI_INC) #-DLINUX_SYSCALL_EMULATION=1
+# EL=1: little-endian build (RTL +define+MIPS_EL, embedded ISS + ELF loader -DMIPS_EL).  make clean when switching.
+ifeq ($(EL),1)
+CXXFLAGS += -DMIPS_EL
+VFLAGS_EXTRA += +define+MIPS_EL
+endif
 LIBS =  $(EXTRA_LD) -lpthread
 
 # keep the C++ ISS/checker in step with machine.vh's CPU-model and MIPS IV knobs

@@ -17,10 +17,11 @@ COMMON="$(pwd)/../common"
 CRT0="$COMMON/crt0.o"
 CC=mips-linux-gnu-gcc
 LD=mips-linux-gnu-ld
-CFLAGS="-march=mips3 -mabi=32 -EB -mno-abicalls -fno-pic -G 0 -O1 -nostdlib -nostartfiles -I$COMMON"
-LDFLAGS="-T $COMMON/link.ld -nostdlib -G 0 -static"
+CFLAGS="-march=mips3 -mabi=32 ${RANDGEN_ENDIAN:--EB} -mno-abicalls -fno-pic -G 0 -O1 -nostdlib -nostartfiles -I$COMMON"
+LDFLAGS="${RANDGEN_ENDIAN:--EB} -T $COMMON/link.ld -nostdlib -G 0 -static"
 
 START=${1:-1}; COUNT=${2:-1000}; JOBS=${3:-$(nproc)}
+# RANDGEN_ENDIAN: -EB (default) or -EL; must match the ooo_core build (make EL=1 for -EL).
 # RANDGEN_BUFSZ: scratch-buffer bytes (default 1024, fits the L1D).  32768 = 8x the
 # 4KB L1D, so fills are always outstanding under the other memory ops; crt0 zeroes
 # the BSS, so the instruction budget grows with it.

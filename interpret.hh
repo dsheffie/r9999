@@ -31,7 +31,12 @@ extern bool g_iss_os_mode;   // true in the henry OS-checker: SYSCALL/BREAK trap
  * define = R10000 conservative (any intervening load/store breaks it). */
 //#define LLSC_BREAK_ON_LOAD 1
 
+/* MIPS_EL: little-endian build, matching the RTL +define+MIPS_EL (make EL=1) */
+#ifdef MIPS_EL
+#define IS_LITTLE_ENDIAN true
+#else
 #define IS_LITTLE_ENDIAN false
+#endif
 
 enum class fpMode {
   mipsii, mipsiv, mips32
@@ -405,13 +410,15 @@ bool is_store_insn(state_t *s);
  * ENABLE_R10000 all three are the R10000's (machine.vh PRID/FIR/CONFIG_VALUE). */
 #ifdef ENABLE_R10000
 #define PRID_VALUE  0x00000925u
-#define CONFIG_VALUE 0x6c00a002u
+#define CONFIG_VALUE_BE 0x6c00a002u
 #define FIR_VALUE   0x00000900u
 #else
 #define PRID_VALUE  PRID_R4400
-#define CONFIG_VALUE 0x0002e483u
+#define CONFIG_VALUE_BE 0x0002e483u
 #define FIR_VALUE   0x00000500u   /* R4000 FPU, as exec.sv CFC1 */
 #endif
+/* Config.BE (bit 15) follows the build, as machine.vh */
+#define CONFIG_VALUE (IS_LITTLE_ENDIAN ? (CONFIG_VALUE_BE & ~0x8000u) : CONFIG_VALUE_BE)
 
 #define VA2PA(x) ((x & 0x1fffffff))
 
