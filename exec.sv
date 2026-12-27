@@ -5281,6 +5281,11 @@ module exec(clk,
    /* WatchLo/WatchHi (CP0 r18/r19): functional register interface only —
     * store/read-back, no watch-match hardware, no Watch (ExcCode 23) delivery. */
    logic [31:0] r_watchlo, n_watchlo, r_watchhi, n_watchhi;
+   /* LLAddr/TagLo/TagHi (CP0 r17/r28/r29): store/read-back only (LL does not set LLAddr, the
+    * index tag CACHE ops do not use TagLo/TagHi).  Windows NT's general exception handler
+    * keeps k1 in LLAddr and a nested-TLB-miss flag in TagLo; with nothing behind them they
+    * read Status and NT bugchecked (IRQL_NOT_LESS_OR_EQUAL on the Status value). */
+   logic [31:0] r_lladdr, n_lladdr, r_taglo, n_taglo, r_taghi, n_taghi;
    /* timer interrupt pending: set when Count==Compare, cleared by MTC0 Compare */
    logic        r_timer_ip, n_timer_ip;
 `ifdef TIMER_ACCEL
@@ -5698,6 +5703,9 @@ module exec(clk,
 	n_compare = r_compare;
 	n_watchlo = r_watchlo;
 	n_watchhi = r_watchhi;
+	n_lladdr = r_lladdr;
+	n_taglo = r_taglo;
+	n_taghi = r_taghi;
 	/* CTC1: write FCSR (FCR31).  CTC1 serializes, so it never coincides with
 	 * a retiring FP op's Cause/Flags update (core_fcsr_we). */
 	n_fcsr = r_fcsr;
@@ -5756,6 +5764,19 @@ module exec(clk,
 	  n_watchlo = w_cp0_wr_data[31:0];
 	if(w_cp0_wr & w_cp0_wr_reg == 'd19)
 	  n_watchhi = w_cp0_wr_data[31:0];
+	/* MTC0 reg 17/28/29: LLAddr/TagLo/TagHi -- functional registers only */
+	if(w_cp0_wr & w_cp0_wr_reg == 'd17)
+	  begin
+	     n_lladdr = w_cp0_wr_data[31:0];
+	  end
+	if(w_cp0_wr & w_cp0_wr_reg == 'd28)
+	  begin
+	     n_taglo = w_cp0_wr_data[31:0];
+	  end
+	if(w_cp0_wr & w_cp0_wr_reg == 'd29)
+	  begin
+	     n_taghi = w_cp0_wr_data[31:0];
+	  end
 	/* MTC0 reg 11: write Compare and clear timer IP */
 	if(w_cp0_wr & w_cp0_wr_reg == 'd11)
 	  begin
@@ -5805,6 +5826,7 @@ module exec(clk,
 	   r_wired   <= c6[5:0];     r_random <= c1[5:0];     r_count <= loadcp0(9);  r_toggle <= 1'b0;
 	   r_compare <= loadcp0(11); r_fcsr   <= loadfcsr() & ~FCC_MASK;
 	   r_watchlo <= loadcp0(18); r_watchhi<= loadcp0(19); r_timer_ip <= 1'b0;
+	   r_lladdr <= loadcp0(17); r_taglo <= loadcp0(28); r_taghi <= loadcp0(29);
 	end
 	else begin
 `endif
@@ -5831,6 +5853,9 @@ module exec(clk,
 	r_fcsr <= reset ? 32'd0 : n_fcsr;
 	r_watchlo <= reset ? 32'd0 : n_watchlo;
 	r_watchhi <= reset ? 32'd0 : n_watchhi;
+	r_lladdr <= reset ? 32'd0 : n_lladdr;
+	r_taglo <= reset ? 32'd0 : n_taglo;
+	r_taghi <= reset ? 32'd0 : n_taghi;
 	r_timer_ip <= reset ? 1'b0 : n_timer_ip;
 `ifdef TIMER_ACCEL
 	r_irq_accel <= reset ? `TIMER_ACCEL_PERIOD : n_irq_accel;
@@ -5977,6 +6002,10 @@ module exec(clk,
 	    begin
 	       t_csr0_val = sign_extend32(r_watchhi);
 	    end
+	  'd17: /* LLAddr (functional register only) */
+	    begin
+	       t_csr0_val = sign_extend32(r_lladdr);
+	    end
 	  'd15: /* PRId: read-only processor id */
 	    begin
 	       t_csr0_val = sign_extend32(`PRID_VALUE);
@@ -6013,6 +6042,15 @@ module exec(clk,
 		* 0 -- not Status, the default above (IRIX reads TagLo/TagHi after its
 		* cache ops) */
 	       t_csr0_val = 'd0;
+	    end
+`else
+	  'd28: /* TagLo (functional register only) */
+	    begin
+	       t_csr0_val = sign_extend32(r_taglo);
+	    end
+	  'd29: /* TagHi (functional register only) */
+	    begin
+	       t_csr0_val = sign_extend32(r_taghi);
 	    end
 `endif
 	endcase
