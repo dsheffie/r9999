@@ -772,7 +772,34 @@ static inline uint32_t ip28_int2(uint32_t offs) {
  * Indy uses the ds1386's RAM.  The PROM bit-bangs it: bit 1 CS, bit 2 SK, bit 3 DI,
  * bit 4 DO.  Commands are a start bit, 2 opcode bits and 8 address bits (the top
  * address bit is don't-care); READ shifts out a dummy 0 then D15..D0.  Not persisted.
- * Protocol and the erased-part defaults below follow IRIS (src/dev/eeprom_93c56.rs). */
+ * Protocol and the erased-part defaults below follow IRIS (src/eeprom_93c56.rs). */
+/* ip28_eeprom_t is derived from IRIS src/eeprom_93c56.rs:
+ *
+ * Copyright (c) 2026, Dominik Behr
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the documentation
+ *    and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its
+ *    contributors may be used to endorse or promote products derived from
+ *    this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 struct ip28_eeprom_t {
   enum class st_t { standby, idle, opcode, address, data_in, data_out };
   uint16_t data[128];
