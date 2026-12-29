@@ -1,73 +1,660 @@
-<!doctype html>
-<html><head><meta charset="utf-8"><title>r9999 pipeline trace</title>
+<!DOCTYPE html>
+<!--
+  Pipeline trace viewer: one line per retired instruction, or per uop
+  under it for a core that splits instructions; time to the right.
+  The layout follows the Pentium 4 pipetrace viewer shown in Doug Carmean's
+  2005 Cornell talk.  The code is our own.
+
+  This file is a template.  The simulator copies it line by line and replaces
+  the one line that declares the (empty) data array with the recorded trace.
+
+  SPDX-License-Identifier: BSD-3-Clause
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pipeline trace</title>
 <style>
- :root{--bg:#12141a;--fg:#e6e8ee;--dim:#8b93a7;--grid:#232734;
-       --F:#4c8dff;--A:#c678dd;--C:#e5c07b;--R:#57c98a;--M:#7f8aa3;--accent:#57c98a}
- *{box-sizing:border-box}
- body{margin:0;background:var(--bg);color:var(--fg);
-      font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
- header{padding:14px 18px;border-bottom:1px solid var(--grid);
-        display:flex;gap:22px;align-items:baseline;flex-wrap:wrap}
- h1{font-size:15px;margin:0;letter-spacing:.02em}
- .legend{color:var(--dim);display:flex;gap:14px;flex-wrap:wrap}
- .k{display:inline-flex;gap:5px;align-items:center}
- .sw{width:11px;height:11px;border-radius:2px;display:inline-block}
- #wrap{overflow:auto;max-height:calc(100vh - 62px)}
- table{border-collapse:collapse;white-space:nowrap}
- th{position:sticky;top:0;background:var(--bg);color:var(--dim);
-    font-weight:500;text-align:left;padding:4px 6px;border-bottom:1px solid var(--grid)}
- td{padding:0 2px;height:19px}
- td.insn{position:sticky;left:0;background:var(--bg);padding-right:14px;
-         border-right:1px solid var(--grid);color:var(--fg)}
- td.insn .pc{color:var(--dim);margin-right:8px}
- .cell{display:block;width:13px;text-align:center;border-radius:2px;
-       font-size:11px;font-weight:600;color:#12141a;background:var(--M)}
- .Fc{background:var(--F)} .Ac{background:var(--A)}
- .Cc{background:var(--C)} .Rc{background:var(--R)}
- .span{background:var(--grid);display:block;height:3px;margin-top:8px}
-</style></head><body>
-<header>
-  <h1>r9999 &mdash; pipeline trace</h1>
-  <div class="legend">
-    <span class="k"><i class="sw" style="background:var(--F)"></i>Fetch</span>
-    <span class="k"><i class="sw" style="background:var(--A)"></i>Alloc</span>
-    <span class="k"><i class="sw" style="background:var(--C)"></i>Complete</span>
-    <span class="k"><i class="sw" style="background:var(--R)"></i>Retire</span>
-    <span class="k"><i class="sw" style="background:var(--M)"></i>Memory pipe (Q LSU entry, S issue, H hit, Z store data, K wake, ...)</span>
-    <span id="stats"></span>
-  </div>
-</header>
-<div id="wrap"></div>
+  body     { margin: 0; height: 100vh; display: flex; flex-direction: column;
+             font: 13px sans-serif; color: #111; background: #d0d0d0; }
+  #bar     { padding: 5px 8px; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+  #bar input  { width: 9em; font: 12px monospace; }
+  #bar button { min-width: 2em; }
+  #legend span { margin-right: 9px; white-space: nowrap; }
+  #legend b    { display: inline-block; width: 13px; margin-right: 3px; text-align: center;
+                 border: 1px solid; font: bold 12px monospace; }
+  canvas   { display: block; width: 100%; }
+  #over    { height: 26vh; flex: none; cursor: crosshair; border-bottom: 4px solid #d0d0d0; }
+  #detail  { flex: 1; min-height: 0; }
+  #status  { padding: 3px 8px; font: 12px monospace; white-space: nowrap; overflow: hidden; }
+  #tip     { position: fixed; display: none; pointer-events: none; white-space: pre; padding: 4px 7px;
+             font: 12px monospace; background: #ffffe8; border: 1px solid #555; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span>Zoom <button id="zoomOut" title="Zoom out (-)">-</button>
+             <button id="zoomIn" title="Zoom in (+)">+</button></span>
+  <label>Record <input id="toRecord"></label>
+  <label>Cycle <input id="toCycle"></label>
+  <button id="toggleAll" hidden></button>
+  <span id="legend"></span>
+</div>
+<canvas id="over"></canvas>
+<canvas id="detail"></canvas>
+<div id="status"></div>
+<div id="tip"></div>
+
 <script>
 var tableData = []
-;(function(){
-  var rows=[],minC=Infinity,maxC=-Infinity;
-  tableData.forEach(function(rec){
-    var u=rec.uops[0], ev=u.events, o={str:rec.str,uuid:u.uuid,ev:{}};
-    for(var c in ev){var n=+c; o.ev[n]=ev[c]; if(n<minC)minC=n; if(n>maxC)maxC=n;}
-    rows.push(o);
-  });
-  if(!rows.length){document.getElementById('wrap').textContent='no records';return;}
-  var span=maxC-minC+1;
-  if(span>4000){maxC=minC+4000;span=4001;}   /* keep the DOM sane */
-  document.getElementById('stats').textContent=
-     rows.length+' insns · cycles '+minC+'–'+maxC+' ('+span+')';
-  var h='<table><thead><tr><th>instruction</th>';
-  for(var c=minC;c<=maxC;c++) h+='<th>'+((c-minC)%10===0?(c-minC):'')+'</th>';
-  h+='</tr></thead><tbody>';
-  rows.forEach(function(r){
-    var parts=r.str.split(' '), pc=parts.shift();
-    h+='<tr><td class="insn"><span class="pc">'+pc.slice(-8)+'</span>'+parts.join(' ')+'</td>';
-    var f=null,l=null;
-    for(var c in r.ev){var n=+c; if(f===null||n<f)f=n; if(l===null||n>l)l=n;}
-    for(var c=minC;c<=maxC;c++){
-      var e=r.ev[c];
-      if(e) h+='<td><span class="cell '+e+'c">'+e+'</span></td>';
-      else if(c>f&&c<l) h+='<td><span class="span"></span></td>';
-      else h+='<td></td>';
+</script>
+
+<script>
+"use strict";
+
+/* Event letters.  Plain pipeline steps and miss handling are outlined; how the
+   access went (hit, miss, blocked, replay) and store data are solid. */
+const EVENTS = {
+  F: {name: "fetched",                     color: "#404040"},
+  A: {name: "allocated",                   color: "#1a3fd0"},
+  Q: {name: "LSU entry",                   color: "#00708a"},
+  S: {name: "scheduled / issued",          color: "#a04a00"},
+  T: {name: "issued on the second ALU",    color: "#c06a00"},
+  K: {name: "wakeup",                      color: "#5a7000"},
+  C: {name: "completed",                   color: "#007020"},
+  R: {name: "retired",                     color: "#8020a0"},
+  H: {name: "L1D hit",                     color: "#008080", solid: true},
+  V: {name: "store-to-load forward",       color: "#2f9e44", solid: true},
+  M: {name: "L1D miss",                    color: "#d00020", solid: true},
+  O: {name: "leaves the miss queue",       color: "#d00020"},
+  E: {name: "line fill sent",              color: "#b02060"},
+  Y: {name: "uncached load sent",          color: "#7a4a30"},
+  P: {name: "miss data return",            color: "#e03000"},
+  J: {name: "fill reload pass",            color: "#a03070"},
+  G: {name: "L1D fill granted to L2",      color: "#6040b0"},
+  N: {name: "L2 accepted the fill",        color: "#4060c0"},
+  L: {name: "L2 fill data returned",       color: "#d0409a", solid: true},
+  B: {name: "blocked: miss",               color: "#8a6a00", solid: true},
+  X: {name: "blocked: miss-queue store",   color: "#a05010", solid: true},
+  W: {name: "blocked: LSU store",          color: "#706020", solid: true},
+  D: {name: "blocked: LSU store data",     color: "#905848", solid: true},
+  U: {name: "blocked: uncached, waiting for the ROB head", color: "#504030", solid: true},
+  Z: {name: "store data",                  color: "#5068a0", solid: true}
+};
+const eventInfo = ch => EVENTS[ch] || {name: "unknown event", color: "#777"};
+
+const HEAD = 20;                                      // height of the cycle number strip, pixels
+const ROW = 16;                                       // height of one instruction, pixels
+const ZOOMS = [0.25, 0.5, 1, 2, 3, 5, 8, 11, 16, 24]; // pixels per cycle
+const FONT = "12px monospace";
+const FAULT = "#d00000", FAULT_ROW = "#ffc8c8", MILLICODE = "#0060b0";
+
+const el = id => document.getElementById(id);
+const over = el("over"), detail = el("detail"), tip = el("tip");
+
+/* ---- Data.  Two formats, told apart by the element's own "pc":
+     without: str is "PC disassembly" and there is one uop, shown on one row;
+     with:    str is the disassembly, each uop has its own pc and str, and the
+              uops get rows of their own below the instruction's.
+   Cycles are kept relative to the first one (base) so that the drawing
+   arithmetic stays exact even for cycle numbers near 2^53. ---- */
+let base = Infinity, span = 0;
+const recs = tableData.map(d => {
+  const split = d.pc !== undefined;
+  const sp = (d.str + " ").indexOf(" ");
+  const rec = {split: split, open: true,
+               pc: split ? d.pc : d.str.slice(0, sp), dis: split ? d.str : d.str.slice(sp + 1),
+               faulted: d.faulted === 1 || d.uops.some(u => u.faulted === 1)};
+  rec.uops = d.uops.map(u => {
+    // Sort: JavaScript only orders object keys numerically below 2^32.
+    const ev = Object.entries(u.events).map(([c, ch]) => ({t: Number(c), ch: ch}));
+    ev.sort((a, b) => a.t - b.t);
+    if(ev.length) {
+      base = Math.min(base, ev[0].t);
     }
-    h+='</tr>';
+    return {uuid: u.uuid, pc: split ? u.pc : rec.pc, dis: split ? u.str : rec.dis, ev: ev,
+            mc: u.mc === 1, faulted: split ? u.faulted === 1 : rec.faulted};
   });
-  document.getElementById('wrap').innerHTML=h+'</tbody></table>';
-})();
-</script></body></html>
+  return rec;
+});
+if(base === Infinity) {
+  base = 0;
+}
+
+/* First and last cycle of an event list.  NaN if there is none: then every
+   comparison is false and nothing is drawn. */
+function setLifetime(x, ev) {
+  x.first = ev.length ? Math.min(...ev.map(e => e.t)) : NaN;
+  x.last = ev.length ? Math.max(...ev.map(e => e.t)) : NaN;
+}
+
+const seen = new Set();          // event letters in this trace
+let pcChars = 2, disChars = 11;
+for(const rec of recs) {
+  for(const u of rec.uops) {
+    for(const e of u.ev) {
+      e.t -= base;
+      span = Math.max(span, e.t);
+      seen.add(e.ch);
+    }
+    setLifetime(u, u.ev);
+    pcChars = Math.max(pcChars, u.pc.length);
+    disChars = Math.max(disChars, u.dis.length + (rec.split ? 2 : 0));
+  }
+  setLifetime(rec, rec.uops.flatMap(u => u.ev));
+  pcChars = Math.max(pcChars, rec.pc.length);
+  disChars = Math.max(disChars, rec.dis.length);
+}
+const recChars = Math.max(6, String(recs.length).length);
+const anySplit = recs.some(r => r.split);
+
+/* ---- Rows on the screen: a uop, or (uop null) the line of a split instruction ---- */
+let rows = [];
+function layoutRows() {
+  rows = [];
+  recs.forEach((rec, n) => {
+    rec.row = rows.length;
+    if(rec.split) {
+      rows.push({n: n, rec: rec, uop: null, ev: [], first: rec.first, last: rec.last, faulted: rec.faulted});
+    }
+    if(rec.open) {
+      for(const u of rec.uops) {
+        rows.push({n: n, rec: rec, uop: u, ev: u.ev, first: u.first, last: u.last, faulted: u.faulted});
+      }
+    }
+  });
+  el("toggleAll").textContent = recs.some(r => r.split && r.open) ? "Collapse all" : "Expand all";
+}
+
+/* ---- View state ---- */
+let topRow = 0, left = 0;        // first visible row and (relative) cycle; may be fractional
+let zoom = ZOOMS.indexOf(11);
+let selRec = 0, selCyc = null;   // highlighted instruction and cycle column
+let overImage = null;            // the overview without the view marker, redrawn only on resize
+let ow = 0, oh = 0, dw = 0, dh = 0, charW = 7;   // sizes, all in CSS pixels
+let pcX = 0, disX = 0, textW = 0;                 // columns of the text side, and its width
+
+const pxPerCyc = () => ZOOMS[zoom];
+const visCycs = () => Math.max(1, (dw - textW) / pxPerCyc());
+const visRows = () => Math.max(1, (dh - HEAD) / ROW);
+const cycToX = t => textW + (t - left) * pxPerCyc();
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/* ---- Moving around ---- */
+function moveTo(newTop, newLeft) {
+  const margin = 20 / pxPerCyc();
+  topRow = clamp(newTop, 0, Math.max(0, rows.length - visRows()));
+  left = clamp(newLeft, -margin, Math.max(-margin, span + margin - visCycs()));
+  requestDraw();
+}
+
+/* Bring a row's events into view if they are off to one side. */
+function showEventsOf(i) {
+  const r = rows[clamp(Math.floor(i), 0, rows.length - 1)];
+  if(r && (r.first > left + visCycs() * 0.9 || r.last < left)) {
+    moveTo(topRow, r.first - visCycs() * 0.3);
+  }
+}
+
+/* Centre the oldest row still in flight at cycle t (retirement order). */
+function showRowAt(t) {
+  const i = rows.findIndex(r => r.last >= t);
+  if(i >= 0) {
+    moveTo(i - visRows() / 2, left);
+  }
+}
+
+/* The trace is a diagonal: scrolling along one axis moves the other one along
+   whenever the instructions would otherwise leave the window. */
+function scrollRows(n) {
+  moveTo(topRow + n, left);
+  showEventsOf(topRow + visRows() / 2);
+}
+
+function scrollCycles(n) {
+  moveTo(topRow, left + n);
+  const shown = rows.slice(Math.floor(topRow), Math.ceil(topRow + visRows()));
+  if(!shown.some(r => r.last >= left && r.first <= left + visCycs())) {
+    showRowAt(left + visCycs() / 2);
+  }
+}
+
+function setZoom(z) {
+  const mid = left + visCycs() / 2;
+  zoom = clamp(z, 0, ZOOMS.length - 1);
+  moveTo(topRow, mid - visCycs() / 2);
+  showEventsOf(topRow + visRows() / 2);
+}
+
+function jumpRecord(n) {
+  selRec = clamp(n, 0, Math.max(0, recs.length - 1));
+  if(recs.length) {
+    moveTo(recs[selRec].row - visRows() / 2, left);
+    showEventsOf(recs[selRec].row);
+  }
+}
+
+function jumpCycle(c) {
+  selCyc = clamp(c - base, 0, span);
+  moveTo(topRow, selCyc - visCycs() / 2);
+  showRowAt(selCyc);
+}
+
+/* Collapse or expand instructions, keeping the one at the top in place. */
+function setOpen(which, open) {
+  const top = rows[Math.floor(topRow)].rec, within = topRow - top.row;
+  which.forEach(r => { r.open = open || !r.split; });
+  layoutRows();
+  drawOverviewImage();
+  moveTo(top.row + Math.min(within, top.open ? top.uops.length : 0), left);
+}
+
+/* ---- Drawing ---- */
+
+/* Size a canvas to its box in device pixels; draw in CSS pixels. */
+function fitCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.max(1, Math.round(cv.clientWidth * dpr));
+  cv.height = Math.max(1, Math.round(cv.clientHeight * dpr));
+  cv.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function resize() {
+  fitCanvas(over);
+  fitCanvas(detail);
+  ow = over.clientWidth;
+  oh = over.clientHeight;
+  dw = detail.clientWidth;
+  dh = detail.clientHeight;
+  const g = detail.getContext("2d");
+  g.font = FONT;
+  charW = g.measureText("0").width;
+  pcX = (recChars + 2) * charW;
+  disX = pcX + (pcChars + (anySplit ? 3 : 1)) * charW;      // room for the collapse marker
+  textW = Math.floor(Math.min(disX + (disChars + 2) * charW, dw * 0.4));
+  drawOverviewImage();
+  moveTo(topRow, left);
+}
+
+/* Cycle numbers along the top, with a gridline under each. */
+function drawGrid(g, x0, width, height, t0, scale) {
+  // smallest 1, 2 or 5 times a power of ten that leaves room for the numbers
+  const minStep = Math.max(1, (String(base + span).length + 3) * charW / scale);
+  const ten = Math.pow(10, Math.ceil(Math.log10(minStep)));
+  const step = [ten / 5, ten / 2, ten].find(s => s >= minStep);
+  const phase = base % step;     // put gridlines on round absolute cycle numbers
+  g.fillStyle = "#c8c8c8";
+  g.fillRect(x0, 0, width, HEAD);
+  g.font = FONT;
+  for(let k = Math.ceil((t0 + phase) / step); ; k++) {
+    const t = k * step - phase, x = Math.round(x0 + (t - t0) * scale);
+    if(x > x0 + width) {
+      break;
+    }
+    g.fillStyle = "#a8a8b8";
+    g.fillRect(x, HEAD - 5, 1, height);
+    g.fillStyle = "#111";
+    g.fillText(String(base + t), x + 3, 14);
+  }
+}
+
+const overScaleX = () => (ow - 10) / (span + 1);
+const overScaleY = () => Math.min(ROW, (oh - HEAD - 4) / Math.max(1, rows.length));
+
+function drawOverviewImage() {
+  const g = over.getContext("2d"), sx = overScaleX(), sy = overScaleY();
+  g.fillStyle = "#e4e4f4";
+  g.fillRect(0, 0, ow, oh);
+  drawGrid(g, 0, ow, oh, 0, sx);
+  rows.forEach((r, i) => {
+    if(!r.uop && r.rec.open) {
+      return;                      // the uop rows below show it
+    }
+    const y = HEAD + i * sy, h = Math.max(1, sy * 0.7);
+    g.fillStyle = "#9090a0";
+    g.fillRect(r.first * sx, y + (h - 1) / 2, Math.max(1, (r.last - r.first) * sx), r.uop ? 1 : h);
+    for(const e of r.ev) {
+      g.fillStyle = eventInfo(e.ch).color;
+      g.fillRect(e.t * sx, y, clamp(sx, 1, 6), h);
+    }
+  });
+  overImage = document.createElement("canvas");
+  overImage.width = over.width;
+  overImage.height = over.height;
+  overImage.getContext("2d").drawImage(over, 0, 0);
+}
+
+function drawOverview() {
+  const g = over.getContext("2d");
+  g.drawImage(overImage, 0, 0, ow, oh);
+  if(!recs.length) {
+    return;
+  }
+  // Box the part shown below, never smaller than a few pixels; shade its time range.
+  const w = Math.max(6, Math.min(visCycs(), span + 1) * overScaleX());
+  const h = Math.max(6, Math.min(visRows(), rows.length) * overScaleY());
+  const x = Math.max(0, left) * overScaleX(), y = HEAD + topRow * overScaleY();
+  g.fillStyle = "rgba(40, 80, 255, 0.15)";
+  g.fillRect(x, HEAD, w, oh);
+  g.strokeStyle = "#1030d0";
+  g.lineWidth = 2;
+  g.strokeRect(x + 1, y + 1, w - 2, h - 2);
+}
+
+/* Width of event k's box.  Too close to the next event for a letter: a bar. */
+function eventWidth(ev, k) {
+  const room = k + 1 < ev.length ? (ev[k + 1].t - ev[k].t) * pxPerCyc() : 99;
+  return room >= 8 ? Math.min(room, 12) : Math.max(2, pxPerCyc());
+}
+
+function drawEvent(g, ch, x, y, w) {
+  const info = eventInfo(ch);
+  g.fillStyle = info.color;
+  g.fillRect(x, y + 1, w, ROW - 2);
+  if(w >= 8) {
+    if(!info.solid) {
+      g.fillStyle = "#fff";
+      g.fillRect(x + 1, y + 2, w - 2, ROW - 4);
+    }
+    g.fillStyle = info.solid ? "#fff" : info.color;
+    g.fillText(ch, x + (w - charW) / 2, y + 12);
+  }
+}
+
+/* Restrict drawing to one rectangle, until g.restore(). */
+function clipTo(g, x, y, w, h) {
+  g.save();
+  g.beginPath();
+  g.rect(x, y, w, h);
+  g.clip();
+}
+
+function drawDetail() {
+  const g = detail.getContext("2d");
+  const firstRow = Math.floor(topRow), endRow = Math.min(rows.length, Math.ceil(topRow + visRows()));
+  const rowY = i => HEAD + Math.round((i - topRow) * ROW);
+  g.fillStyle = "#e4e4f4";
+  g.fillRect(0, 0, dw, dh);
+  for(let i = firstRow; i < endRow; i++) {
+    if(rows[i].n === selRec || rows[i].faulted) {
+      g.fillStyle = rows[i].n === selRec ? "#c4c4ff" : FAULT_ROW;
+      g.fillRect(0, rowY(i), dw, ROW);
+    }
+  }
+
+  // Time side: cycle column, gridlines, then the events of the visible rows only.
+  clipTo(g, textW, 0, dw - textW, dh);
+  if(selCyc !== null) {
+    g.fillStyle = "#c4c4ff";
+    g.fillRect(cycToX(selCyc), HEAD, Math.max(2, pxPerCyc()), dh);
+  }
+  drawGrid(g, textW, dw - textW, dh, left, pxPerCyc());
+  g.restore();
+  clipTo(g, textW, HEAD, dw - textW, dh);
+  g.font = "bold " + FONT;
+  g.strokeStyle = "#555";
+  g.lineWidth = 1;
+  g.setLineDash([4, 2]);
+  for(let i = firstRow; i < endRow; i++) {
+    const r = rows[i], y = rowY(i);
+    if(!r.uop) {
+      if(!r.rec.open) {                   // collapsed: a plain bar
+        g.fillStyle = "#8080a0";
+        g.fillRect(cycToX(r.first), y + 5, (r.last - r.first + 1) * pxPerCyc(), ROW - 10);
+      }
+      continue;
+    }
+    // Dashed lifetime line, cut to the window (very long dashed lines are slow).
+    let xa = cycToX(r.first);
+    const xb = Math.min(cycToX(r.last), dw);
+    if(xa < textW) {
+      xa = textW - (textW - xa) % 6;      // 6 = dash period, so the dashes scroll smoothly
+    }
+    if(xb > xa) {
+      g.beginPath();
+      g.moveTo(xa, y + ROW / 2 + 0.5);
+      g.lineTo(xb, y + ROW / 2 + 0.5);
+      g.stroke();
+    }
+    r.ev.forEach((e, k) => {
+      const x = cycToX(e.t);
+      if(x > textW - 24 && x < dw) {
+        drawEvent(g, e.ch, x, y, eventWidth(r.ev, k));
+      }
+    });
+  }
+  g.restore();
+
+  // Text side.  Canvas text is never parsed as HTML, so no escaping is needed.
+  g.font = FONT;
+  clipTo(g, 0, HEAD, textW - 4, dh);
+  for(let i = firstRow; i < endRow; i++) {
+    const r = rows[i], u = r.uop, y = rowY(i) + 12;
+    const below = u && r.rec.split;       // a uop row under its instruction
+    g.fillStyle = "#444";
+    if(!below) {
+      g.fillText(String(r.n).padStart(recChars), 4, y);
+    }
+    if(!below || u.mc) {                  // millicode has a pc of its own
+      g.fillText(below ? u.pc : r.rec.pc, pcX, y);
+    }
+    if(!u) {
+      g.strokeStyle = "#444";
+      g.strokeRect(disX - 1.8 * charW + 0.5, y - 8.5, 9, 9);
+      g.fillRect(disX - 1.8 * charW + 3, y - 4, 5, 1);
+      if(!r.rec.open) {
+        g.fillRect(disX - 1.8 * charW + 5, y - 6, 1, 5);
+      }
+    }
+    if(r.faulted) {
+      g.fillStyle = FAULT;
+      g.fillRect(pcX - 10, y - 11, 8, 14);
+      g.fillStyle = "#fff";
+      g.fillText("!", pcX - 9.6, y);
+    }
+    g.fillStyle = !below ? "#a00000" : u.mc ? MILLICODE : "#111";
+    g.fillText(below ? "  " + u.dis : r.rec.dis, disX, y);
+  }
+  g.restore();
+  g.fillStyle = "#c8c8c8";
+  g.fillRect(0, 0, textW, HEAD);
+  g.fillStyle = "#111";
+  g.fillText("Record".padStart(recChars), 4, 14);
+  g.fillText("PC", pcX, 14);
+  g.fillText("Disassembly", disX, 14);
+  if(!recs.length) {
+    g.fillText("The trace is empty.", textW + 20, HEAD + 30);
+  }
+  g.fillStyle = "#808080";
+  g.fillRect(textW - 4, 0, 3, dh);
+}
+
+let drawPending = false;
+function requestDraw() {
+  if(!drawPending) {
+    drawPending = true;
+    requestAnimationFrame(() => {
+      drawPending = false;
+      drawOverview();
+      drawDetail();
+      showStatus(null);
+    });
+  }
+}
+
+/* ---- Status line and hover text ---- */
+function showStatus(t) {
+  let s = recs.length + " records" + (anySplit ? " (" + rows.length + " rows)" : "");
+  if(recs.length) {
+    s += ", cycles " + base + " to " + (base + span) + "  |  selected record " + selRec;
+    if(selCyc !== null) {
+      s += ", cycle " + (base + selCyc);
+    }
+    if(t !== null) {
+      s += "  |  mouse at cycle " + (base + t);
+      if(selCyc !== null) {
+        s += " (" + (t >= selCyc ? "+" : "") + (t - selCyc) + " from selected)";
+      }
+    }
+  }
+  el("status").textContent = s;
+}
+
+/* What is under the mouse: row is null outside the rows, t is null in the text column. */
+function hit(m) {
+  const i = Math.floor(topRow + (m.offsetY - HEAD) / ROW);
+  return {row: m.offsetY >= HEAD && i < rows.length ? rows[i] : null,
+          t: m.offsetX >= textW ? Math.floor(left + (m.offsetX - textW) / pxPerCyc()) : null};
+}
+
+function hover(m) {
+  const h = hit(m);
+  showStatus(h.t);
+  tip.style.display = "none";
+  if(!h.row) {
+    return;
+  }
+  const rec = h.row.rec, u = h.row.uop, ev = h.row.ev;
+  // k: last event starting at or left of the mouse; on: the mouse is on its box
+  const k = h.t === null ? -1 : ev.filter(e => cycToX(e.t) <= m.offsetX).length - 1;
+  const on = k >= 0 && m.offsetX < cycToX(ev[k].t) + eventWidth(ev, k);
+  const lines = ["record " + h.row.n + (u ? "  uuid " + u.uuid : ""), rec.pc + " " + rec.dis];
+  if(!u) {
+    lines.push(rec.uops.length + (rec.uops.length === 1 ? " uop" : " uops") + (rec.first >= 0 ?
+               ", cycles " + (base + rec.first) + " to " + (base + rec.last) : ""));
+  }
+  else if(rec.split) {
+    lines.push(u.pc + "   " + u.dis + (u.mc ? "  (millicode)" : ""));
+  }
+  if(h.row.faulted) {
+    lines.push("faulted: mispredict or trap");
+  }
+  const from = clamp(k - 8, 0, Math.max(0, ev.length - 16));   // long replay lists: 16 at a time
+  const part = ev.slice(from, from + 16);
+  const pad = Math.max(...part.map(e => eventInfo(e.ch).name.length)) + 2;
+  part.forEach((e, j) => {
+    const n = from + j;
+    lines.push((on && n === k ? "> " : "  ") + e.ch + " " + eventInfo(e.ch).name.padEnd(pad) +
+               (base + e.t) + (n ? "  +" + (e.t - ev[n - 1].t) : ""));
+  });
+  if(ev.length > 16) {
+    lines.push("  (" + ev.length + " events in all)");
+  }
+  tip.textContent = lines.join("\n");
+  tip.style.display = "block";
+  const right = m.clientX + 16 + tip.offsetWidth > window.innerWidth;
+  const low = m.clientY + 16 + tip.offsetHeight > window.innerHeight;
+  tip.style.left = Math.max(0, right ? m.clientX - 10 - tip.offsetWidth : m.clientX + 16) + "px";
+  tip.style.top = Math.max(0, low ? m.clientY - 10 - tip.offsetHeight : m.clientY + 16) + "px";
+}
+
+/* ---- Input ---- */
+detail.addEventListener("mousemove", hover);
+detail.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+detail.addEventListener("click", m => {
+  const h = hit(m);
+  if(h.row) {
+    selRec = h.row.n;
+  }
+  if(h.row && !h.row.uop && m.offsetX >= disX - 2 * charW && m.offsetX < disX) {
+    setOpen([h.row.rec], !h.row.rec.open);
+  }
+  else if(h.t === null) {
+    showEventsOf(rows.indexOf(h.row));   // click on the disassembly: go to its events
+  }
+  else {
+    selCyc = clamp(h.t, 0, span);
+  }
+  requestDraw();
+});
+detail.addEventListener("wheel", w => {
+  w.preventDefault();
+  tip.style.display = "none";
+  const unit = w.deltaMode === 1 ? ROW : w.deltaMode === 2 ? dh : 1;   // lines, pages or pixels
+  const dx = (w.shiftKey && !w.deltaX ? w.deltaY : w.deltaX) * unit;
+  const dy = (w.shiftKey ? 0 : w.deltaY) * unit;
+  if(Math.abs(dx) > Math.abs(dy)) {
+    scrollCycles(dx / pxPerCyc());
+  }
+  else if(dy) {
+    scrollRows(dy / ROW);
+  }
+}, {passive: false});
+
+function overviewMove(m) {
+  if(m.buttons & 1) {
+    const row = (m.offsetY - HEAD) / overScaleY();
+    moveTo(row - visRows() / 2, m.offsetX / overScaleX() - visCycs() / 2);
+    showEventsOf(row);             // clicked beside the trace: go to that row's events
+  }
+}
+over.addEventListener("pointerdown", m => { over.setPointerCapture(m.pointerId); overviewMove(m); });
+over.addEventListener("pointermove", overviewMove);
+
+const KEYS = {
+  ArrowUp:    () => scrollRows(-1),
+  ArrowDown:  () => scrollRows(1),
+  PageUp:     () => scrollRows(1 - visRows()),
+  PageDown:   () => scrollRows(visRows() - 1),
+  ArrowLeft:  () => scrollCycles(-40 / pxPerCyc()),
+  ArrowRight: () => scrollCycles(40 / pxPerCyc()),
+  Home:       () => scrollRows(-rows.length),
+  End:        () => scrollRows(rows.length),
+  "+":        () => setZoom(zoom + 1),
+  "=":        () => setZoom(zoom + 1),
+  "-":        () => setZoom(zoom - 1)
+};
+document.addEventListener("keydown", k => {
+  if(KEYS[k.key] && k.target.tagName !== "INPUT" && !k.ctrlKey && !k.metaKey && !k.altKey) {
+    k.preventDefault();
+    tip.style.display = "none";
+    KEYS[k.key]();
+  }
+});
+
+/* Jump boxes: Enter jumps and gives the keyboard back to scrolling. */
+function onEnter(input, jump) {
+  input.addEventListener("keydown", k => {
+    const text = input.value.trim();
+    if(k.key === "Enter" && /^\d+$/.test(text)) {
+      jump(Number(text));
+      input.blur();
+    }
+  });
+}
+onEnter(el("toRecord"), jumpRecord);
+onEnter(el("toCycle"), jumpCycle);
+el("zoomIn").onclick = () => setZoom(zoom + 1);
+el("zoomOut").onclick = () => setZoom(zoom - 1);
+el("toggleAll").onclick = () => setOpen(recs, !recs.some(r => r.split && r.open));
+el("toggleAll").hidden = !anySplit;
+
+/* Legend: only what this trace contains; all letters if it is empty. */
+function addLegend(mark, name, color, background, border) {
+  const s = document.createElement("span"), b = document.createElement("b");
+  b.textContent = mark;
+  b.style.color = color;
+  b.style.background = background;
+  b.style.borderColor = border;
+  s.append(b, name);
+  el("legend").append(s);
+}
+for(const ch in EVENTS) {
+  const e = EVENTS[ch];
+  if(seen.has(ch) || !recs.length) {
+    addLegend(ch, e.name, e.solid ? "#fff" : e.color, e.solid ? e.color : "#fff", e.color);
+  }
+}
+if(recs.some(r => r.faulted)) {
+  addLegend("!", "mispredict or trap (red row)", "#fff", FAULT, FAULT);
+}
+if(recs.some(r => r.uops.some(u => u.mc))) {
+  addLegend("\u00a0", "millicode uop (text color)", "#fff", MILLICODE, MILLICODE);
+}
+
+window.addEventListener("resize", resize);
+layoutRows();
+resize();
+</script>
+</body>
+</html>
