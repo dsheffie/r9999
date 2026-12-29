@@ -34,6 +34,7 @@ TESTS := hello/hello.elf \
          except/test_regimm_link.elf \
          except/test_likely_nullify.elf \
          except/test_after_ds_epc.elf \
+         irqshadow/test_irq_shadow.elf \
          except/test_overflow.elf \
          except/test_traps.elf \
          except/test_ifetch_adel.elf \
@@ -123,6 +124,15 @@ except/test_regimm_link.elf: except/test_regimm_link.S $(COMMON)/sim.h $(COMMON)
 except/test_after_ds_epc.elf: except/test_after_ds_epc.S $(COMMON)/sim.h $(COMMON)/link.ld
 	$(CC) $(CFLAGS) -x assembler-with-cpp -c except/test_after_ds_epc.S -o except/test_after_ds_epc.o
 	$(LD) $(LDFLAGS) except/test_after_ds_epc.o -o $@
+
+# mtc0 Status[IE] interrupt shadow (R4K_HAZARD_BEHAV builds).  Self-contained (own
+# vectors, no crt0), RTL-only: the TB holds ip2, which the ISS checker does not model.
+irqshadow/test_irq_shadow.elf: irqshadow/test_irq_shadow.S $(COMMON)/sim.h $(COMMON)/link.ld
+	$(CC) $(CFLAGS) -x assembler-with-cpp -c irqshadow/test_irq_shadow.S -o irqshadow/test_irq_shadow.o
+	$(LD) $(LDFLAGS) irqshadow/test_irq_shadow.o -o $@
+
+run-irqshadow: irqshadow/test_irq_shadow.elf
+	cd .. && R9999_ASSERT_IP=2 R9999_ASSERT_CYCLE=0 $(SIM) --file tests/$< --checker false 2>&1
 
 # bgezall whose delay slot takes a TLB refill: the target must not commit twice
 except/test_likely_nullify.elf: except/test_likely_nullify.S $(COMMON)/sim.h $(COMMON)/link.ld

@@ -844,6 +844,7 @@ module core(clk,
    logic 		     n_in_delay_slot, r_in_delay_slot;
    
    logic 		     t_clr_dq;
+   logic 		     t_ser_restart;   /* a serializing op (mtc0/dmtc0, ...) restarts fetch at its pc+4 */
    logic [`M_WIDTH-1:0]   r_last_branch_target;  /* resolved target of last retired branch (Case 2) */
    logic 		     t_enough_iprfs, t_enough_hlprfs;
    logic 		     t_enough_next_iprfs, t_enough_next_hlprfs;
@@ -2452,6 +2453,7 @@ module core(clk,
 	t_rat_copy = 1'b0;
 	t_clr_rob = 1'b0;
 	t_clr_dq = 1'b0;
+	t_ser_restart = 1'b0;
 	n_state = r_state;
 	n_restart_cycles = r_restart_cycles + 'd1;
 	n_restart_pc = r_restart_pc;
@@ -2955,6 +2957,7 @@ module core(clk,
 		    else
 		      begin
 			 t_clr_dq = 1'b1;
+			 t_ser_restart = 1'b1;
 			 n_restart_pc = t_rob_head.in_delay_slot ? r_last_branch_target : t_rob_head.target_pc;
 			 n_restart_src_pc = t_rob_head.pc;
 			 n_restart_why = RST_WHY_SERIALIZE;
@@ -4728,9 +4731,14 @@ module core(clk,
     * bad-istack panic).  Replicate it: after a decoded mtc0/dmtc0 to CP0 reg 12
     * (Status), suppress decode-side irq injection for 4 more decoded insns.
     * Detected from the raw insn (COP0=0x10, rs=MT/DMT=4/5, rd=12), so no
-    * dependence on the decode output.  NB: REDUNDANT on r9999 -- mtc0 is a
-    * serializing_op that drains the pipe, so a post-mtc0 interrupt already sees the
-    * committed Status (R10000 "handled in hardware").  Kept for R4K-exact study. */
+    * dependence on the decode output.  NOT redundant: software relies on the
+    * shadow, not just on seeing the committed Status.  NT 3.1's KiSystemService
+    * reads k0 the instruction after the mtc0 that enables interrupts; an interrupt
+    * there clobbers k0 (STOP 0x3B on silicon).  mtc0 serializes: the insns decoded
+    * behind it while it waits are thrown away and refetched when it restarts, so
+    * re-arm the count at that restart (t_ser_restart, every serializing op) or the
+    * discarded insns use it up.  This is R4000-family behaviour; the R5000 and
+    * R10000 may promise something else, so it stays a knob (jazz turns it on). */
    wire w_dec0_wr_c0sr = t_push_dq_one & (insn.data[31:26]==6'h10) &
         ((insn.data[25:21]==5'd4)|(insn.data[25:21]==5'd5)) & (insn.data[15:11]==5'd12);
    wire w_dec1_wr_c0sr = t_push_dq_two & (insn_two.data[31:26]==6'h10) &
@@ -4743,7 +4751,7 @@ module core(clk,
 	  n_sr_haz = (r_sr_haz > 3'd2) ? (r_sr_haz - 3'd2) : 3'd0;
 	else if(t_push_dq_one | t_push_dq_two)
 	  n_sr_haz = (r_sr_haz > 3'd0) ? (r_sr_haz - 3'd1) : 3'd0;
-	if(w_dec0_wr_c0sr | w_dec1_wr_c0sr)
+	if(w_dec0_wr_c0sr | w_dec1_wr_c0sr | t_ser_restart)
 	  n_sr_haz = 3'd4;
      end
    always_ff@(posedge clk)
