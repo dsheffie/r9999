@@ -75,6 +75,17 @@
 main:
     PUTL  0x41                    /* 'A' */
 
+    /* Clear Status.ERL (set at reset; crt0 leaves it): with ERL=1 kuseg is unmapped
+     * and uncached (R4000; mipsseg.sv since 9d2909b), so VA_A and VA_B would be two
+     * different uncached PAs and the TLB synonym below would never be used. */
+    mfc0  $t0, $12
+    li    $t1, ~0x4
+    and   $t0, $t0, $t1
+    mtc0  $t0, $12
+    nop
+    nop
+    nop
+
     /* ---- TLB entry 0: VA 0x0000 pair -> VA_A 0x1000 is the ODD page (bit12=1),
      * so it takes EntryLo1.  PFN 0x300 = PA 0x00300000, C=3 (cacheable), D=1, V=1,
      * G=1.  EntryLo fields: PFN<<6 | C<<3 | D<<2 | V<<1 | G. */
