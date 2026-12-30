@@ -7,7 +7,7 @@
  * to ack. Self-contained (no TB inject) -- runs fine under -c0.
  */
 #include <stdint.h>
-#include "printf.h"
+#include "sim.h"
 
 extern volatile int      g_sw_irq_count;
 extern volatile uint32_t g_sw_irq_ip;
@@ -36,7 +36,12 @@ int main(void)
     raise_sw_irq(9);                  /* IP1 */
     while (g_sw_irq_count < 2) { }
 
-    printf_("sw irq count: %d  ip-bits: 0x%x\n", g_sw_irq_count, g_sw_irq_ip);
-    printf_("checksum %d\n", (int)g_sw_irq_ip);   /* expect 3 (IP0 | IP1) */
+    simcon_puts("sw irq count: ");
+    simcon_putuint(g_sw_irq_count);
+    simcon_puts("  ip-bits: ");
+    simcon_puthex32(g_sw_irq_ip);
+    simcon_puts("\nchecksum ");
+    simcon_putuint(g_sw_irq_ip);                   /* expect 3 (IP0 | IP1) */
+    simcon_puts("\n");
     return 0;
 }

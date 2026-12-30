@@ -9,17 +9,15 @@ BM_FLAGS := -mxgot -ffreestanding -O1 -mips3 -mno-branch-likely -mabi=n32 -mno-a
 SRCS := ext_irq_test.c \
         $(CSMITH)/start_csmith.S \
         $(CSMITH)/baremetal_support.c \
-        $(HELLO)/printf.c \
         $(HELLO)/arith64.c
 
 ext_irq_test.elf: $(SRCS)
-	$(CC) $(BM_FLAGS) -I$(HELLO) -w -nostdlib \
+	$(CC) $(BM_FLAGS) -I../common -w -nostdlib \
 	    $(CSMITH)/start_csmith.S \
 	    $(CSMITH)/baremetal_support.c \
-	    $(HELLO)/printf.c \
 	    $(HELLO)/arith64.c \
 	    ext_irq_test.c \
-	    -T $(HELLO)/baremetal.ld -Wl,-melf32btsmipn32 -o $@
+	    -T ../common/baremetal_bev.ld -Wl,-melf32btsmipn32 -o $@
 
 # Inject ip2 (held from cycle 0; gated by IM[2] until main() enables it).
 # --checker false: the interpreter doesn't model the injected IRQ.

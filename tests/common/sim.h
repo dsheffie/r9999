@@ -36,6 +36,10 @@
 #else  /* C / C++ */
 
 static inline void simcon_putchar(unsigned int c) {
+    unsigned int busy;
+    do {                            /* mfc0 $7 != 0 while the console FIFO is full */
+        __asm__ volatile("mfc0 %0, $7" : "=r"(busy));
+    } while (busy);
     __asm__ volatile("mtc0 %0, $7" : : "r"(c & 0xffu));
 }
 /* Capitalised alias so C and assembly code can share the same name */

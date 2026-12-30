@@ -9,17 +9,15 @@ BM_FLAGS := -mxgot -ffreestanding -O1 -mips3 -mno-branch-likely -mabi=n32 -mno-a
 SRCS := sw_irq_test.c \
         $(CSMITH)/start_csmith.S \
         $(CSMITH)/baremetal_support.c \
-        $(HELLO)/printf.c \
         $(HELLO)/arith64.c
 
 sw_irq_test.elf: $(SRCS)
-	$(CC) $(BM_FLAGS) -I$(HELLO) -w -nostdlib \
+	$(CC) $(BM_FLAGS) -I../common -w -nostdlib \
 	    $(CSMITH)/start_csmith.S \
 	    $(CSMITH)/baremetal_support.c \
-	    $(HELLO)/printf.c \
 	    $(HELLO)/arith64.c \
 	    sw_irq_test.c \
-	    -T $(HELLO)/baremetal.ld -Wl,-melf32btsmipn32 -o $@
+	    -T ../common/baremetal_bev.ld -Wl,-melf32btsmipn32 -o $@
 
 # Software interrupts are program-raised (mtc0 Cause), no TB inject needed.
 run: sw_irq_test.elf

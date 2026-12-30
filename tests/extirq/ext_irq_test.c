@@ -7,7 +7,7 @@
  * stops re-firing after ERET. Self-check: g_ext_irq_ip == 0x04 (IP2).
  */
 #include <stdint.h>
-#include "printf.h"
+#include "sim.h"
 
 extern volatile int      g_ext_irq_count;
 extern volatile uint32_t g_ext_irq_ip;
@@ -25,7 +25,12 @@ int main(void)
     /* Wait for the TB-injected ip2 interrupt. */
     while (g_ext_irq_count < 1) { }
 
-    printf_("ext irq count: %d  ip-bits: 0x%x\n", g_ext_irq_count, g_ext_irq_ip);
-    printf_("checksum %d\n", (int)g_ext_irq_ip);   /* expect 4 (IP2 = Cause bit 10) */
+    simcon_puts("ext irq count: ");
+    simcon_putuint(g_ext_irq_count);
+    simcon_puts("  ip-bits: ");
+    simcon_puthex32(g_ext_irq_ip);
+    simcon_puts("\nchecksum ");
+    simcon_putuint(g_ext_irq_ip);                  /* expect 4 (IP2 = Cause bit 10) */
+    simcon_puts("\n");
     return 0;
 }

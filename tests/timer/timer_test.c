@@ -9,7 +9,7 @@
  */
 
 #include <stdint.h>
-#include "printf.h"
+#include "sim.h"
 
 /* Exposed by baremetal_support.c */
 extern volatile uint32_t g_timer_interval;
@@ -48,8 +48,11 @@ int main(void)
         /* nothing — interrupts fire asynchronously */
     }
 
-    printf_("timer irqs received: %d\n", g_timer_irq_count);
-    printf_("checksum %d\n", g_timer_irq_count);
+    simcon_puts("timer irqs received: ");
+    simcon_putuint(g_timer_irq_count);
+    simcon_puts("\nchecksum ");
+    simcon_putuint(g_timer_irq_count);
+    simcon_puts("\n");
 
     return 0;
 }
